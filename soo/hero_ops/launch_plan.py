@@ -74,6 +74,8 @@ COLS = {
     "gender": (None, "성별구분"),     # 27SS '제품용' 묶음 — 잡화 남성/여성(26FW 엔 없음). 알림 온라인실 배정용(11/17)
 }
 REQUIRED = ("plan", "style", "name")
+SHOOT_LEGACY = {"26FW"}      # 촬샘 완료를 발매1 '실 입고일' 로 보는 시즌
+SHOOT_LAUNCH_COL = "MD 발매 목표일"      # 기획시트 SKU별 발매일 — 컬러추가 줄을 가르는 키
 
 
 def _col(n: int) -> str:
@@ -105,7 +107,8 @@ def parse_launch(grid: list[list[str]], season: str) -> list[dict]:
     ix: dict[str, int] = {}
     for f, (gl, sl) in COLS.items():
         for j in range(len(sub)):
-            if (gl is None or g(j) == gl) and (sl is None or sub[j].strip() == sl):
+            # 묶음 라벨은 뒤가 같으면 인정 — 27SS '상품입고' 가 '실제 상품입고' 로 개명돼 예정일을 못 읽고 있었다(11/30)
+            if (gl is None or g(j).endswith(gl)) and (sl is None or sub[j].strip() == sl):
                 ix[f] = j
                 break
     miss = [f for f in REQUIRED if f not in ix]
@@ -142,6 +145,51 @@ def parse_launch(grid: list[list[str]], season: str) -> list[dict]:
                     "shoot_done": (r[sd_j].strip() if sd_j is not None and sd_j < len(r) else "")})
     print(f"[plan] {season} 발매1 {len(out):,}행 (헤더 {hi + 1}행 · 열 {ix} · 촬샘 예정 {sp_j} 실입고 {sd_j})")
     return out
+
+
+def parse_shoot(grid: list[list[str]], season: str) -> dict[str, list[tuple]]:
+    """작업의뢰 '기획시트' → {품번: [(발매일, 촬샘 완료 표시), …]} (SKU 한 줄씩). 완료 표시 = 컨텐츠 '입고 완료', 없으면 소싱 '촬영샘플 업체 수령일'.
+
+    ★2026-11-30 완료 판정 원천을 발매1 '실 입고일' 에서 여기로 바꿨다. 발매1 그 칸은 수기가 아니라 기획시트를 끌어오는
+      수식인데 708행이 엉뚱한 열(SAP 재고, 전부 빈칸)을 가리키고 일부는 수식이 지워져, 들어온 촬샘이 '미입고'로 나갔다
+      (11/18~30 담당자 발송 47줄 중 30줄). 컬러추가는 수식이 같은 품번의 첫 컬러를 가져오는 문제도 있다."""
+    hi = next((i for i, r in enumerate(grid[:15]) if work_req.KEY_COL in r and "원단 확정" in r), None)
+    if hi is None:
+        raise ValueError(f"[{season}] 기획시트 헤더(신품번·원단 확정) 못 찾음")
+    h = [" ".join(x.split()) for x in grid[hi]]
+    key, recv, launch = (next((j for j, x in enumerate(h) if x == lb), None)
+                         for lb in (work_req.KEY_COL, "촬영샘플 업체 수령일", SHOOT_LAUNCH_COL))
+    # '입고 완료' 는 본품 진척 칸에도 있는 라벨이라 **촬영샘플 묶음 안**(업체 수령일 바로 뒤 4칸)에서만 찾는다
+    done = next((j for j in range(recv + 1, min(recv + 5, len(h))) if h[j] == "입고 완료"), None) if recv is not None else None
+    if None in (recv, done, launch):
+        raise ValueError(f"[{season}] 기획시트 촬샘 열 못 찾음 — 수령일 {recv} · 입고 완료 {done} · 발매일 {launch}")
+    c = lambda r, j: r[j].strip() if j < len(r) else ""
+    out: dict[str, list[tuple]] = collections.defaultdict(list)
+    for r in grid[hi + 1:]:
+        if c(r, key):
+            out[c(r, key)].append((work_req.norm_date(c(r, launch)), c(r, done) or c(r, recv)))
+    n = sum(bool(d) for v in out.values() for _, d in v)
+    print(f"[shoot] {season} 기획시트 {len(out):,}품번 · 완료 표시 {n:,}줄 (열 입고완료 {done} · 수령일 {recv} · 발매일 {launch})")
+    if not n:
+        raise ValueError(f"[{season}] 기획시트 촬샘 완료 표시 0줄 — 열이 밀렸거나 반쯤 읽은 것")
+    return out
+
+
+def shoot_done_of(plan: _dt.date | None, skus: list[tuple]) -> str:
+    """그 발매의 컬러가 **전부** 들어왔으면 완료 표시(가장 늦은 날), 아니면 ''. 컬러추가는 발매일이 같은 줄만 —
+    못 맞추면(두 탭의 발매일이 다른 품번) 품번 전체 줄."""
+    use = [d for p, d in skus if plan and p == plan] or [d for _, d in skus]
+    if not use or not all(use):
+        return ""
+    ds = [x for x in (work_req.norm_date(d) for d in use) if x]
+    return max(ds).isoformat() if ds else use[0]
+
+
+def apply_shoot(rows: list[dict], skus: dict[str, list[tuple]]) -> None:
+    """발매1 행의 shoot_done 을 기획시트 판정으로 바꾼다. 기획시트에 없는 품번만 발매1 값을 남긴다."""
+    for p in rows:
+        if p["style"] in skus:
+            p["shoot_done"] = shoot_done_of(p["plan"], skus[p["style"]])
 
 
 def _ymd(v) -> str:
@@ -194,6 +242,15 @@ def build(sheets, drive, today: _dt.date) -> tuple[list[list], collections.Count
         rows = parse_launch(grid, season)
         if len(rows) < MIN_ROWS:
             raise RuntimeError(f"[{season}] 발매1 {len(rows)}행 < {MIN_ROWS} — 탭을 반쯤 읽은 것으로 보고 쓰지 않는다")
+        # 촬샘 완료 = 같은 파일 '기획시트'. 실패하면 이 시즌은 미입고·독촉 판정만 쉰다(발매1 빈칸으로 되돌아가면 오알림).
+        #   xlsx(26FW)는 촬샘이 끝난 시즌이라 종전대로 발매1 칸을 본다(30MB 재다운로드 안 함).
+        if any(p["shoot_ok"] for p in rows) and season not in SHOOT_LEGACY:
+            try:
+                apply_shoot(rows, parse_shoot(work_req.load_grid(sheets, drive, src["id"], work_req.TAB), season))
+            except Exception as e:
+                print(f"::warning::[shoot] {season} 기획시트 촬샘 읽기 실패 — 미입고·D-7 판정 건너뜀: {type(e).__name__}: {e}")
+                for p in rows:
+                    p["shoot_hold"] = True
         plans += rows
 
     # 입고 — 전 상품 ASN 품번×납품일 집계(240일, 중계)
@@ -704,7 +761,7 @@ def shoot_events(plans: list[dict], snap_rows: list[list] | None, ledger: list[l
         for p in ([] if today.weekday() >= 5 else plans):
             sp = p.get("shoot_plan")
             late = (today - sp).days if sp else -1
-            if not p.get("shoot_ok") or not sp or p["shoot_done"] or late < SHOOT_GRACE_DAYS:
+            if not p.get("shoot_ok") or not sp or p["shoot_done"] or p.get("shoot_hold") or late < SHOOT_GRACE_DAYS:
                 continue
             k = (p["season"], p["style"], sp.isoformat())
             days = seen.get(k, set())
@@ -717,7 +774,7 @@ def shoot_events(plans: list[dict], snap_rows: list[list] | None, ledger: list[l
         pre = {}
         for p in plans:
             sp = p.get("shoot_plan")
-            if not p.get("shoot_ok") or not sp or p["shoot_done"] or not 0 <= (sp - today).days <= SHOOT_REMIND_DAYS:
+            if not p.get("shoot_ok") or not sp or p["shoot_done"] or p.get("shoot_hold") or not 0 <= (sp - today).days <= SHOOT_REMIND_DAYS:
                 continue
             k = (p["season"], p["style"], sp.isoformat())
             if k not in seen_r and k not in pre:
@@ -749,9 +806,9 @@ def format_shoot(rows: list[list], kind: str, test: bool = False, who: list[str]
         tail = (":point_right: 일정대로 들어오는 게 맞나요? 변경이 필요하면 작업의뢰 시트 촬샘 예정일 업데이트 및 "
                 "관련 분들께 노티 부탁드려요!")
     else:
-        head = ":warning: 촬샘 입고 예정일이 지났는데 아직 입고 완료(실 입고일) 표시가 없어요"
+        head = ":warning: 촬샘 입고 예정일이 지났는데 아직 입고 완료 표시가 없어요"
         tail = (":point_right: 꼭 스케줄대로 들어왔는지 확인 부탁드려요!\n"
-                ":point_right: 촬샘 입고 완료된 거면 꼭 시트에 헷갈리지 않도록 표시해주세요!")
+                ":point_right: 촬샘 입고 완료된 거면 작업의뢰 '기획시트' 촬영샘플 '입고 완료' 칸에 꼭 표시해주세요!")
     # 링크 — 발매일 변경과 같은 발매 캘린더(사용자 11/17 "촬샘 알림에도 붙여")
     return (("[시험] " if test else "") + head + "\n" + "\n".join(lines) + more + "\n" + tail
             + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
@@ -793,7 +850,7 @@ def track_shoot(sheets, plans: list[dict], now: _dt.datetime, apply: bool) -> li
                                           body={"values": [["key", "name", "dates", "done"]] + snap}).execute()
     if 8 <= now.hour < 20:
         open_keys = {(p["season"], p["style"], p["shoot_plan"].isoformat()) for p in plans
-                     if p.get("shoot_ok") and p.get("shoot_plan") and not p["shoot_done"]}
+                     if p.get("shoot_ok") and p.get("shoot_plan") and not p["shoot_done"] and not p.get("shoot_hold")}
         _notify_shoot(sheets, now, open_keys)
     return events
 
