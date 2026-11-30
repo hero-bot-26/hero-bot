@@ -192,6 +192,18 @@ def apply_shoot(rows: list[dict], skus: dict[str, list[tuple]]) -> None:
             p["shoot_done"] = shoot_done_of(p["plan"], skus[p["style"]])
 
 
+def fill_cross(plans: list[dict], skus: dict[str, list[tuple]]) -> int:
+    """다른 시즌 파일에 같은 발매(품번·발매일)가 올라온 행 — 기획시트에서 다 들어온 발매면 완료로 채운다.
+    11/30: 27SS 기획시트에서 관리하는 11/25 발매 2종이 26FW 발매1 에도 올라와 실입고 빈칸으로 미입고가 나갔다."""
+    n = 0
+    for p in plans:
+        use = [x for x in skus.get(p["style"], ()) if p["plan"] and x[0] == p["plan"]]
+        if use and not p["shoot_done"]:
+            p["shoot_done"] = shoot_done_of(p["plan"], use)
+            n += bool(p["shoot_done"])
+    return n
+
+
 def _ymd(v) -> str:
     """시트 값(20261022 · 20261022.0 · '2026-10-22') → 'YYYY-MM-DD'."""
     s = str(v or "").split(".")[0].strip()
@@ -235,6 +247,7 @@ def load_uids(sheets) -> dict[str, set]:
 def build(sheets, drive, today: _dt.date) -> tuple[list[list], collections.Counter, list[dict]]:
     reg = source_registry.load_registry(sheets)
     plans: list[dict] = []
+    all_skus: dict[str, list[tuple]] = {}
     for key in [k for k in source_registry.DEFAULTS if k.startswith("launch_")]:
         src = source_registry.resolve(key, reg)
         season = key.split("_", 1)[1].upper()
@@ -246,12 +259,16 @@ def build(sheets, drive, today: _dt.date) -> tuple[list[list], collections.Count
         #   xlsx(26FW)는 촬샘이 끝난 시즌이라 종전대로 발매1 칸을 본다(30MB 재다운로드 안 함).
         if any(p["shoot_ok"] for p in rows) and season not in SHOOT_LEGACY:
             try:
-                apply_shoot(rows, parse_shoot(work_req.load_grid(sheets, drive, src["id"], work_req.TAB), season))
+                skus = parse_shoot(work_req.load_grid(sheets, drive, src["id"], work_req.TAB), season)
+                apply_shoot(rows, skus)
+                for k, v in skus.items():
+                    all_skus.setdefault(k, []).extend(v)
             except Exception as e:
                 print(f"::warning::[shoot] {season} 기획시트 촬샘 읽기 실패 — 미입고·D-7 판정 건너뜀: {type(e).__name__}: {e}")
                 for p in rows:
                     p["shoot_hold"] = True
         plans += rows
+    print(f"[shoot] 다른 시즌 파일의 같은 발매로 완료 처리 {fill_cross(plans, all_skus)}건")
 
     # 입고 — 전 상품 ASN 품번×납품일 집계(240일, 중계)
     from soo.hero_ops import asn_ingest, dbx_relay
