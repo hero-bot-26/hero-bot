@@ -712,7 +712,7 @@ SHOOT_HEADER = ["detected_at", "season", "style", "name", "kind", "old", "new", 
 #     LIVE 로 바꿔도 'TEST' 행은 다시 올리지 않는다 — 밀린 걸 한꺼번에 채널에 풀지 않는다([[CLAUDE 1-3]]).
 #   ★SINCE 이전 원장 행(기능 전에 쌓인 것)과 '기준선' 행은 올리지 않는다. 감지 4일 지난 행도 건너뛴다(낡은 건 소음).
 SHOOT_CHANNEL = "C044Q5JFGBA"          # #커머스콘텐츠x생산팀-샘플문의 (비공개 — MDP 봇 초대 필요)
-SHOOT_CHANNEL_LIVE = False
+SHOOT_CHANNEL_LIVE = True    # 2026-12-03 사용자 지시 — 콘텐츠(양도원님) OK 후 채널 실게시 개시
 SHOOT_CHANNEL_SINCE = "2026-12-03"
 SHOOT_CHANNEL_KINDS = ("변경", "미입고")
 SHOOT_GRACE_DAYS = 1      # 예정일 + 1일부터 미입고
