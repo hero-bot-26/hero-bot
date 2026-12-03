@@ -925,8 +925,7 @@ def format_shoot_channel(rows: list[list], kind: str, tag, test: bool = False) -
     more = "" if len(uniq) <= 30 else f"\n… 외 {len(uniq) - 30}건"
     if kind == "변경":
         head = ":camera: 촬샘 입고 예정일이 바뀌었어요"
-        tail = (":point_right: 소싱님, 바뀐 사유를 이 메시지 스레드에 남겨 주세요.\n"
-                ":point_right: 콘텐츠: 촬영 일정에 영향이 있으면 같은 스레드에서 바로 조율해 주세요.")
+        tail = ":point_right: 콘텐츠: 촬영 일정에 영향이 있으면 이 메시지 스레드에서 바로 조율해 주세요."   # 소싱 사유 요청 줄은 사용자 지시로 뺌(12/03)
     else:
         head = ":warning: 촬샘 입고 예정일이 지났는데 아직 입고 표시가 없어요"
         tail = (":point_right: 소싱님, 들어왔으면 작업의뢰 '기획시트' *촬영샘플 업체 수령일*에 날짜를, "
