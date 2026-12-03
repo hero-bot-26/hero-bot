@@ -928,7 +928,7 @@ def format_shoot_channel(rows: list[list], kind: str, tag, test: bool = False) -
         tail = ":point_right: 콘텐츠: 촬영 일정에 영향이 있으면 이 메시지 스레드에서 바로 조율해 주세요."   # 소싱 사유 요청 줄은 사용자 지시로 뺌(12/03)
     else:
         head = ":warning: 촬샘 입고 예정일이 지났는데 아직 입고 표시가 없어요"
-        tail = (":point_right: 소싱님, 들어왔으면 작업의뢰 '기획시트' *촬영샘플 업체 수령일*에 날짜를, "
+        tail = (":point_right: 소싱 - 들어왔으면 작업의뢰 '기획시트' *촬영샘플 업체 수령일*에 날짜를, "
                 "일정이 바뀌었으면 *촬영샘플 입고 예정일*을 고쳐 주세요. 시트에 적으면 다음 알림부터 빠져요.")
     return (("[채널 시험 — 실제론 #커머스콘텐츠x생산팀-샘플문의] " if test else "") + head + "\n"
             + "\n".join(body) + more + "\n" + tail)
