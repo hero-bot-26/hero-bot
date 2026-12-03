@@ -60,6 +60,8 @@ def norm_date(raw: str) -> dt.date | None:
     y, mo, d = (int(x) for x in m.groups())
     if y < 100:
         y += 2000
+    if y < 2000:      # ★빈 날짜칸·0 이 시트 서식으로 '1899-12-30' 이 된 것 — 날짜 아님(12/1 촬샘 미입고 'D+46359' 14줄 오발송)
+        return None
     try:
         return dt.date(y, mo, d)
     except ValueError:
