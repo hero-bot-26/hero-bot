@@ -95,6 +95,18 @@ _PURGE_OVERLAY_JS = r"""
 }
 """
 
+# 화면 하단 고정 플로팅 바(성별 필터 전체/남성/여성 알약·공유·최근 본 상품 버튼)와 GNB 말풍선.
+# position:fixed 라 full_page 캡처에서 뷰포트 하단 위치(y≈860)에 박혀 1~6위 가격·조회수를
+# 가린다(2026-12 확인). 높이 0짜리 <aside> 래퍼라 _PURGE_OVERLAY_JS(95% 덮는 막만)에 안 걸림.
+# "AI 랭킹 분석" 코치마크(파란 말풍선, role=dialog 200x90)는 무작위로 늦게 떠서 모달 제거 뒤에 나타남.
+# 리렌더·지연 등장에도 살아남도록 요소 조작 대신 스타일 태그로 숨긴다.
+_HIDE_FLOATING_CSS = """
+aside:has([class*="_fab"]), [class*="_fab"], [class*="_gnb__tooltip"],
+[class*="AiCommentaryCoachmark__TooltipContent"] {
+    visibility: hidden !important;
+}
+"""
+
 # lazy-load된 product 카드들이 모두 그려지도록 한 번 끝까지 스크롤 → 위로 → 이미지 onload 대기.
 _TRIGGER_LAZY_LOAD_JS = r"""
 async () => {
@@ -181,6 +193,12 @@ def screenshot_ranking_full_page(
                 if page.evaluate(_DISMISS_MODAL_JS):
                     page.wait_for_timeout(800)
                 page.evaluate(_PURGE_OVERLAY_JS)
+            except Exception:
+                pass
+
+            # 하단 플로팅 바·말풍선 숨김 (카드 가림 방지)
+            try:
+                page.add_style_tag(content=_HIDE_FLOATING_CSS)
             except Exception:
                 pass
 
