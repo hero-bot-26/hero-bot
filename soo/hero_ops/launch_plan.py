@@ -703,7 +703,18 @@ def _notify_pending(sheets, now: _dt.datetime) -> None:
 #   알림(①②) = CHG_RECIPIENTS DM · MDP 봇 · KST 08~20시(발매일 변경과 같음). 배포 때 관련 팀 전원으로 넓힐 예정(사용자 11/13).
 SHOOT_SNAP_TAB = "_OPS_SHOOT_SNAP"
 SHOOT_TAB = "_OPS_SHOOT_CHG"
-SHOOT_HEADER = ["detected_at", "season", "style", "name", "kind", "old", "new", "sourcing", "notified", "md"]
+SHOOT_HEADER = ["detected_at", "season", "style", "name", "kind", "old", "new", "sourcing", "notified", "md", "channel"]
+# ── 촬샘 채널 게시(사용자 지시 2026-12-03) ─────────────────────────────────────────────────────
+#   개인 DM 은 그대로 두고, 변경·미입고 두 알림을 콘텐츠x생산팀 샘플문의 채널에 **추가로** 올린다. 담당 소싱을 태그해
+#   콘텐츠가 소싱에게 1:1로 묻고 전달하던 '연락 허브' 일을 봇이 대신한다(도원님 R&R 제안 덱 '콘텐츠 업무 범위' 문제).
+#   원장 K열 'channel' 로 DM 과 따로 dedup — DM 성공·채널 실패(또는 반대)가 서로를 막지 않는다.
+#   ★SHOOT_CHANNEL_LIVE=False 면 수영님 DM 으로 시험본만(태그는 '@이름' 글자, 실제 멘션 X), 원장에 'TEST …'.
+#     LIVE 로 바꿔도 'TEST' 행은 다시 올리지 않는다 — 밀린 걸 한꺼번에 채널에 풀지 않는다([[CLAUDE 1-3]]).
+#   ★SINCE 이전 원장 행(기능 전에 쌓인 것)과 '기준선' 행은 올리지 않는다. 감지 4일 지난 행도 건너뛴다(낡은 건 소음).
+SHOOT_CHANNEL = "C044Q5JFGBA"          # #커머스콘텐츠x생산팀-샘플문의 (비공개 — MDP 봇 초대 필요)
+SHOOT_CHANNEL_LIVE = False
+SHOOT_CHANNEL_SINCE = "2026-12-03"
+SHOOT_CHANNEL_KINDS = ("변경", "미입고")
 SHOOT_GRACE_DAYS = 1      # 예정일 + 1일부터 미입고
 SHOOT_MISS_MAX_DAYS = 3   # 미입고는 D+3 까지 매일, 최대 3회(사용자 지시 2026-11-18 — 다음날 한 번만 X)
 SHOOT_MISS_MONDAY_DAYS = SHOOT_MISS_MAX_DAYS + 2   # 토·일엔 미입고를 안 보내고, 그 이틀에 걸린 건은 월요일에 한 통으로(사용자 지시 2026-11-23)
@@ -848,6 +859,8 @@ def track_shoot(sheets, plans: list[dict], now: _dt.datetime, apply: bool) -> li
             todo = [r for r in events if r[4] == kind and not r[8]]
             if todo:
                 print(f"--- 미리보기({kind}) ---\n" + format_shoot(todo, kind, test=True))
+                if kind in SHOOT_CHANNEL_KINDS:
+                    print(f"--- 채널 미리보기({kind}) ---\n" + format_shoot_channel(todo, kind, lambda n: "@" + n, test=True))
         return events
     _ensure(sheets, SHOOT_TAB, SHOOT_HEADER)      # ★건이 없어도 만든다 — 원장 탭 유무가 '첫 실행(기준선)' 판정이다
     _fix_header(sheets)
@@ -887,6 +900,70 @@ def _fix_header(sheets) -> None:
                                               body={"values": [SHOOT_HEADER]}).execute()
 
 
+def format_shoot_channel(rows: list[list], kind: str, tag, test: bool = False) -> str:
+    """채널용 — 소싱별로 묶고 그 소싱을 태그한다. tag(이름) → '<@U…>' 또는 '@이름'."""
+    md = lambda x: f"{int(x[5:7])}/{int(x[8:10])}" if x else "-"
+    today = _kst_now().date()
+    groups: dict[tuple, list[list]] = collections.OrderedDict()
+    uniq: dict[tuple, list] = {}
+    for r in rows:                       # 같은 (품번, 예정일)이 날마다 쌓였으면 마지막 한 줄만
+        uniq[(r[1], r[2], r[5], r[6] if len(r) > 6 else "")] = r
+    for r in uniq.values():
+        groups.setdefault(tuple(alert_route._names(r[7] if len(r) > 7 else "")), []).append(r)
+    body, n = [], 0
+    for names, rs in groups.items():
+        if n >= 30:
+            break
+        body.append(" ".join(tag(x) for x in names) if names else "(소싱 미지정)")
+        for r in rs:
+            if n >= 30:
+                break
+            n += 1
+            what = (f"{md(r[5])} → {md(r[6])}" if kind == "변경"
+                    else f"예정 {md(r[5])} (D+{(today - _dt.date.fromisoformat(r[5])).days})")
+            body.append(f":small_orange_diamond: [{r[1]}] {r[2]} {r[3][:30]} — {what}")
+    more = "" if len(uniq) <= 30 else f"\n… 외 {len(uniq) - 30}건"
+    if kind == "변경":
+        head = ":camera: 촬샘 입고 예정일이 바뀌었어요"
+        tail = (":point_right: 소싱님, 바뀐 사유를 이 메시지 스레드에 남겨 주세요.\n"
+                ":point_right: 콘텐츠: 촬영 일정에 영향이 있으면 같은 스레드에서 바로 조율해 주세요.")
+    else:
+        head = ":warning: 촬샘 입고 예정일이 지났는데 아직 입고 표시가 없어요"
+        tail = (":point_right: 소싱님, 들어왔으면 작업의뢰 '기획시트' *촬영샘플 업체 수령일*에 날짜를, "
+                "일정이 바뀌었으면 *촬영샘플 입고 예정일*을 고쳐 주세요. 시트에 적으면 다음 알림부터 빠져요.")
+    return (("[채널 시험 — 실제론 #커머스콘텐츠x생산팀-샘플문의] " if test else "") + head + "\n"
+            + "\n".join(body) + more + "\n" + tail)
+
+
+def _post_channel(sheets, now: _dt.datetime, rows: list[list], kind: str) -> None:
+    """원장 행 중 채널에 아직 안 올린 kind 건을 한 통으로 올린다(DM 과 별개 dedup — K열)."""
+    ci = SHOOT_HEADER.index("channel")
+    floor = max(SHOOT_CHANNEL_SINCE, (now.date() - _dt.timedelta(days=4)).isoformat())
+
+    def due(r):
+        r = list(r) + [""] * (len(SHOOT_HEADER) - len(r))
+        return (r[4] == kind and str(r[0])[:10] >= floor and r[8].strip() != "기준선" and not r[ci].strip())
+
+    todo = [(i, r) for i, r in enumerate(rows) if len(r) >= 6 and due(r)]
+    if not todo:
+        return
+    router = _router(sheets)
+
+    def tag(name: str) -> str:
+        sid = router._sid(name) or router.ids.get(name, "")
+        return f"<@{sid}>" if (SHOOT_CHANNEL_LIVE and sid) else f"@{name}" + ("" if sid else "(ID 없음)")
+
+    msg = format_shoot_channel([r for _, r in todo], kind, tag, test=not SHOOT_CHANNEL_LIVE)
+    target = SHOOT_CHANNEL if SHOOT_CHANNEL_LIVE else alert_route.STRATEGY_DM[0]
+    if not send_changes(msg, label=f"촬샘 {kind} 채널", targets=[target]):
+        print(f"[shoot] ⚠ 촬샘 {kind} 채널 게시 실패 {len(todo)}건 — 봇이 채널 멤버인지 확인(원장 표시 안 함, 다음 실행에 재시도)")
+        return
+    stamp = ("LIVE " if SHOOT_CHANNEL_LIVE else "TEST ") + now.strftime("%Y-%m-%d %H:%M")
+    sheets.spreadsheets().values().batchUpdate(spreadsheetId=APP_SHEET_ID, body={"valueInputOption": "RAW", "data": [
+        {"range": f"'{SHOOT_TAB}'!{_col(ci + 1)}{i + 2}", "values": [[stamp]]} for i, _ in todo]}).execute()
+    print(f"[shoot] 촬샘 {kind} 채널 게시 {len(todo)}건({stamp.split()[0]})")
+
+
 def _notify_shoot(sheets, now: _dt.datetime, open_keys: set | None = None) -> None:
     # ★토·일엔 촬샘 알림 3종 모두 보내지 않는다(사용자 지시 2026-11-23). notified 빈칸인 행은 월요일 첫 발송 시각에 나간다
     if now.weekday() >= 5:
@@ -897,6 +974,11 @@ def _notify_shoot(sheets, now: _dt.datetime, open_keys: set | None = None) -> No
                                               range=f"'{SHOOT_TAB}'!A2:{_col(len(SHOOT_HEADER))}").execute().get("values", [])
     col = _col(SHOOT_HEADER.index("notified") + 1)    # I — 'md' 열(J)이 붙어도 notified 는 I
     _notify_remind(sheets, now, rows, col, open_keys or set())
+    for kind in SHOOT_CHANNEL_KINDS:        # 채널 게시는 DM 과 독립 — DM 실패해도 채널은 나간다
+        try:
+            _post_channel(sheets, now, rows, kind)
+        except Exception as e:
+            print(f"::warning::[shoot] 촬샘 {kind} 채널 게시 오류: {type(e).__name__}: {e}")
     for kind in ("변경", "미입고"):          # '사전' 은 _notify_remind(사람별)
         todo = [(i, r) for i, r in enumerate(rows) if len(r) >= 6 and r[4] == kind and not (r[8] if len(r) > 8 else "").strip()]
         if not todo:
