@@ -186,6 +186,29 @@ jobs:
           예외부터 볼 것: '발매1 헤더 못 찾음'·'필수 열 없음'이면 작업의뢰 발매1 탭 구조 변경(시즌 파일 교체는 소스 탭 launch_<시즌>),
           '탭이 비었다'면 앞 스텝(전 상품 ASN·분배) 실패."
 
+      # 발매 예정 리스트(1HLvSX…) RAW 탭 '작업용_26f/w ver.'(←발매1)·'(2)'(←기획시트) 동기화.
+      # [2026년] 탭이 이 두 탭을 XLOOKUP 한다. 변화 없으면 쓰지 않는다(멱등). 원천 행수 미달이면 예외.
+      - name: 발매 예정 리스트 RAW 동기화
+        id: rawsync
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        continue-on-error: true
+        env:
+          GOOGLE_SA_JSON:           ${{ secrets.GOOGLE_SA_JSON }}
+          GOOGLE_OAUTH_CREDENTIALS: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS }}
+          GOOGLE_OAUTH_TOKEN:       ${{ secrets.GOOGLE_OAUTH_TOKEN }}
+        run: python -m soo.hero_ops.launch_raw_sync --apply
+
+      - name: 발매 예정 리스트 RAW 동기화 실패 알림
+        if: ${{ steps.rawsync.outcome == 'failure' }}
+        continue-on-error: true
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        run: >-
+          python -m soo.hero_ops.notify
+          "⚠️ 발매 예정 리스트 RAW 탭(작업용_26f/w ver.·(2)) 동기화 실패 ($(TZ=Asia/Seoul date '+%m/%d %H:%M') KST) —
+          [2026년] 탭이 직전 값에 머문다.
+          예외부터 볼 것: '반쯤 읽은 것으로 보고 쓰지 않는다'면 발매1·기획시트 행수 미달(원천 이상·읽기 실패), '헤더 못 찾음'이면 원천 라벨 개명, '탭 없음'이면 RAW 탭 개명·삭제."
+
       - name: 오프라인 분배 실패 알림
         if: ${{ steps.dist.outcome == 'failure' }}
         continue-on-error: true
