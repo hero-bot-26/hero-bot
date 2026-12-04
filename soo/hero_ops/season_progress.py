@@ -74,24 +74,29 @@ def build_progress(sheets, season: str, today: dt.date, warns: list[str],
     rows = sheets.spreadsheets().values().get(
         spreadsheetId=sheet_id or SHEET_ID, range=READ_RANGE,
         valueRenderOption="FORMATTED_VALUE").execute().get("values", [])
-    start = next((i for i in range(len(rows))
-                  if "■" in _cell(rows, i, 1) and season in _cell(rows, i, 1) and "MAIN" in _cell(rows, i, 1)), None)
-    if start is None:
+    # ★라벨 열은 위치가 아니라 '■ … {시즌} … MAIN' 이 있는 열로 찾는다 — 2026-11 원천 표가 B→C 로
+    #   한 칸 밀려 11/15 이전부터 27SS·27FW 카드가 직전값 유지였다. 나머지 열은 이 열 기준 상대 위치.
+    hit = next(((i, c) for i in range(len(rows)) for c in range(6)
+                if "■" in _cell(rows, i, c) and season in _cell(rows, i, c) and "MAIN" in _cell(rows, i, c)), None)
+    if hit is None:
         warns.append(f"{season} 진척: `■ 무탠다드 {season} MAIN` 블록 없음 — 카드 직전값 유지")
         return []
-    end = next((i for i in range(start + 1, len(rows)) if "■" in _cell(rows, i, 1)), len(rows))
+    start, c0 = hit
+    if c0 != 1:
+        print(f"[진척] {season} 라벨 열 {chr(65 + c0)} (기존 B 에서 이동)")
+    end = next((i for i in range(start + 1, len(rows)) if "■" in _cell(rows, i, c0)), len(rows))
     hdr = next((i for i in range(start, end)
-                if _cell(rows, i, 1) == "KR" and _cell(rows, i, 2) == "Initiative"), None)
+                if _cell(rows, i, c0) == "KR" and _cell(rows, i, c0 + 1) == "Initiative"), None)
     if hdr is None:
         warns.append(f"{season} 진척: 헤더(KR/Initiative) 없음 — 카드 직전값 유지")
         return []
     # 같은 블록 아래 두 번째 표(예: 27FW R310 'AS-IS')는 읽지 않는다 — 다음 헤더 전에서 끊음
     end = next((i for i in range(hdr + 1, end)
-                if _cell(rows, i, 1) == "KR" and _cell(rows, i, 2) == "Initiative"), end)
+                if _cell(rows, i, c0) == "KR" and _cell(rows, i, c0 + 1) == "Initiative"), end)
     hrow = rows[hdr]
     tcol: dict[str, int] = {}
     for tname, kw in cfg["tracks"].items():
-        c = next((j for j in range(4, len(hrow)) if kw in _cell(rows, hdr, j)), None)
+        c = next((j for j in range(c0 + 3, len(hrow)) if kw in _cell(rows, hdr, j)), None)
         if c is None:
             warns.append(f"{season} 진척: 트랙 '{kw}' 열 없음")
         else:
@@ -106,7 +111,7 @@ def build_progress(sheets, season: str, today: dt.date, warns: list[str],
             d = None
             for kw in kws:
                 for r in range(hdr + 1, end):
-                    if kw in _cell(rows, r, 2):
+                    if kw in _cell(rows, r, c0 + 1):
                         d = _date(season, _cell(rows, r, tcol[tname]))
                         if d:
                             break

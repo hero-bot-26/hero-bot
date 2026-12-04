@@ -86,6 +86,29 @@ TRACK_TO_MDP = {"간절기": "봄", "여름": "여름", "상시": "봄"}
 KEY_COL, TRACK_COL, STRAT_COL = "신품번", "판매 시즌", "히어로 핵심 상품"
 TRACKS = {"간절기", "여름", "상시"}
 
+_STY_RE = re.compile(r"^([A-Z0-9]{9})(?:-[A-Z0-9]+)?$")
+
+
+def _alias_key_col(H: dict[str, int]) -> None:
+    """키 열 라벨 개명 대응 — '신품번'이 없으면 '신품번'으로 시작하는 첫 열을 쓴다.
+
+    ★2026-12-04: 27SS 작업의뢰가 `신품번` → `신품번 + SKU` 로 개명되고 값도 STY(MMGJJ2A05) →
+    품번-컬러(MMGJJ2A05-BK)로 바뀌어 11/15 이전부터 27SS 후보·스케줄이 조용히 직전값 유지였다.
+    """
+    if KEY_COL in H:
+        return
+    alt = next((h for h in H if h.startswith(KEY_COL)), None)
+    if alt is not None:
+        H[KEY_COL] = H[alt]
+        print(f"  · 작업의뢰 키 열 '{alt}' 를 '{KEY_COL}' 로 사용(라벨 개명)")
+
+
+def _sty(raw: str) -> str:
+    """키 값 → STY. 품번-컬러(MMGJJ2A05-BK)는 앞 9자리로, 그 외는 그대로(읽는 쪽 정규화)."""
+    v = (raw or "").strip()
+    m = _STY_RE.match(v)
+    return m.group(1) if m else v
+
 
 def _norm_date(raw: str) -> dt.date | None:
     """'26-06-18' / '27/1/6' / '2027-01-13' → date. 그 외(미완료·빈칸·쓰레기)는 None."""
@@ -272,6 +295,7 @@ def load_27ss_heroes(sheets, sheet_id: str | None = None,
     for i, h in enumerate(hdr):
         if h and h not in H:
             H[h] = i
+    _alias_key_col(H)
     need = [KEY_COL, HERO_COL, "아이템", TRACK_COL, "상품명", "컬러 국문", "MD", "DS"]
     missing = [c for c in need if c not in H]
     if missing:
@@ -284,7 +308,7 @@ def load_27ss_heroes(sheets, sheet_id: str | None = None,
             return str(r[i]).strip() if i is not None and len(r) > i else ""
         if not is_hero_mark(get(HERO_COL)):
             continue
-        sty = get(KEY_COL)
+        sty = _sty(get(KEY_COL))
         if not sty:
             continue
         e = out.setdefault(sty, {"heroName": "", "category": "", "track": "",
@@ -320,6 +344,7 @@ def load_27ss_sched(sheets, sheet_id: str | None = None,
 
     hdr = [c.replace("\n", " ").strip() for c in vals[0]]
     H = {h: i for i, h in enumerate(hdr) if h}
+    _alias_key_col(H)
     need = [KEY_COL, TRACK_COL] + [c for c, _ in STAGE_COLS.values()]
     missing = [c for c in need if c not in H]
     if missing:
@@ -335,7 +360,7 @@ def load_27ss_sched(sheets, sheet_id: str | None = None,
     _done_cols = {c for c, _ in STAGE_COLS.values()} | ({FABRIC_ORDER_COL} & set(H))
     _rows_by: dict[str, list] = {}
     for r in vals[1:]:
-        k = (r[H[KEY_COL]].strip() if len(r) > H[KEY_COL] else "")
+        k = _sty(r[H[KEY_COL]] if len(r) > H[KEY_COL] else "")
         if k and not (only and k not in only):
             _rows_by.setdefault(k, []).append(r)
 
