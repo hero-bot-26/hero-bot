@@ -688,6 +688,128 @@ def _notify_pending(sheets, now: _dt.datetime) -> None:
     print(f"[plan] 발매일 변경 알림 {len(todo)}건 발송")
 
 
+# ── 상품 입고 예정일 변경 감지(사용자 지시 2026-12-04) ─────────────────────────────────────────────
+#   배경: 발매 예정 리스트 RAW 탭을 작업의뢰에서 자동으로 채우게 되면서 콘텐츠가 손으로 고치던 과정이 없어졌다 →
+#   기획시트에서 바뀐 걸 콘텐츠가 '알람으로' 알아야 한다(사용자 "기획실에서 아무 알람없이 바꾸면 안 되지 않아?").
+#   발매일·촬샘일 변경은 이미 콘텐츠에 가고, 빠져 있던 게 **상품(실제 상품) 입고 예정일** — 발매일 뒤로 밀리면 예약발매로 바뀐다.
+#   방식 = 발매일 변경과 같다: (시즌, 품번) → 입고 예정일 집합 스냅샷, 빠진 날 ↔ 생긴 날 짝만 '변경'(미정→확정·추가·삭제는 X).
+#   ★이미 발매가 끝난 품번(발매일이 전부 오늘 이전)은 원장에도 안 적는다 — 지난 일정의 사후 정리는 소음.
+#   수신 = 발매일 변경과 같은 팀(launch_chg). 소싱은 바꾸는 주체라 뺀다(촬샘일 변경과 같은 이유).
+#   ★INB_CHG_LIVE=False 동안은 수영님 DM 시험본만, 원장에 'TEST …'. LIVE 로 바꿔도 TEST 행은 다시 보내지 않는다([[CLAUDE 1-3]]).
+INB_SNAP_TAB = "_OPS_INB_SNAP"
+INB_CHG_TAB = "_OPS_INB_CHG"
+INB_CHG_HEADER = ["detected_at", "season", "style", "name", "kind", "old", "new", "launch", "notified"]
+INB_CHG_LIVE = False
+
+
+def _inb_snapshot(grid: list[list]) -> dict[str, dict]:
+    ix = {h: i for i, h in enumerate(HEADER)}
+    out: dict[str, dict] = {}
+    for r in grid:
+        k = f"{r[ix['season']]}|{r[ix['style']]}"
+        e = out.setdefault(k, {"dates": set(), "launch": set(), "name": r[ix["name"]]})
+        if r[ix["inb_plan"]]:
+            e["dates"].add(r[ix["inb_plan"]])
+        if r[ix["plan"]]:
+            e["launch"].add(r[ix["plan"]])
+    return {k: {"name": v["name"], "dates": sorted(v["dates"]), "launch": sorted(v["launch"])} for k, v in out.items()}
+
+
+def inb_events(cur: dict[str, dict], prev: dict[str, dict], today: _dt.date, stamp: str) -> list[list]:
+    """스냅샷 둘 → 원장 행. 순수 함수(시험용)."""
+    events: list[list] = []
+    prev_seasons = {k.split("|", 1)[0] for k in prev}
+    for k in sorted(set(cur) & set(prev)):
+        season, sty = k.split("|", 1)
+        if season not in prev_seasons:
+            continue
+        launch = cur[k]["launch"]
+        upcoming = [d for d in launch if d >= today.isoformat()]
+        if launch and not upcoming:
+            continue                                  # 발매 끝난 품번
+        a, b = prev[k]["dates"], cur[k]["dates"]
+        rem, add = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+        for o_, n_ in zip(rem, add):
+            events.append([stamp, season, sty, cur[k]["name"], "변경", o_, n_, (upcoming or [""])[0], ""])
+    return events
+
+
+def track_inb(sheets, grid: list[list], now: _dt.datetime, notify: bool = True) -> list[list]:
+    """상품 입고 예정일 스냅샷 비교 → 원장 append + 스냅샷 교체 + (시간대면) 미발송분 발송."""
+    cur = _inb_snapshot(grid)
+    prev_rows = _ensure(sheets, INB_SNAP_TAB, ["key", "name", "dates", "launch"])
+    prev = {r[0]: {"name": r[1] if len(r) > 1 else "", "dates": [d for d in (r[2] if len(r) > 2 else "").split(",") if d]}
+            for r in prev_rows if r}
+    events: list[list] = []
+    if prev:
+        events = inb_events(cur, prev, now.date(), now.strftime("%Y-%m-%d %H:%M"))
+        limit = max(30, int(len(cur) * 0.1))
+        if len(events) > limit:
+            print(f"[plan] ⚠ 입고 예정일 변화 {len(events)}건 > 한도 {limit} — 반쯤 읽은 것으로 보고 기록·스냅샷 갱신을 건너뛴다")
+            return []
+    else:
+        print(f"[plan] 입고 예정일 스냅샷 첫 생성 — 변경 비교는 다음 실행부터 ({len(cur):,}품번)")
+    if events:
+        _ensure(sheets, INB_CHG_TAB, INB_CHG_HEADER)
+        sheets.spreadsheets().values().append(   # ★OVERWRITE([[CLAUDE 1-6]])
+            spreadsheetId=APP_SHEET_ID, range=f"'{INB_CHG_TAB}'!A1", valueInputOption="RAW",
+            insertDataOption="OVERWRITE", body={"values": events}).execute()
+        print(f"[plan] 입고 예정일 변화 {len(events)}건 기록 — " + " · ".join(f"{e[2]} {e[5]}→{e[6]}" for e in events[:8]))
+    snap = [["key", "name", "dates", "launch"]] + [[k, v["name"], ",".join(v["dates"]), ",".join(v["launch"])] for k, v in sorted(cur.items())]
+    sheets.spreadsheets().values().clear(spreadsheetId=APP_SHEET_ID, range=f"'{INB_SNAP_TAB}'!A1:D", body={}).execute()
+    meta = sheets.spreadsheets().get(spreadsheetId=APP_SHEET_ID, fields="sheets.properties(title,sheetId,gridProperties)").execute()
+    sp = next(x["properties"] for x in meta["sheets"] if x["properties"]["title"] == INB_SNAP_TAB)
+    if sp["gridProperties"]["rowCount"] < len(snap) + 100:
+        sheets.spreadsheets().batchUpdate(spreadsheetId=APP_SHEET_ID, body={"requests": [{"updateSheetProperties": {
+            "properties": {"sheetId": sp["sheetId"], "gridProperties": {"rowCount": len(snap) + 500}},
+            "fields": "gridProperties.rowCount"}}]}).execute()
+    sheets.spreadsheets().values().update(spreadsheetId=APP_SHEET_ID, range=f"'{INB_SNAP_TAB}'!A1", valueInputOption="RAW",
+                                          body={"values": snap}).execute()
+    if notify and 8 <= now.hour < 20:
+        _notify_inb(sheets, now)
+    return events
+
+
+def format_inb(rows: list[list], test: bool = False, who: list[str] | None = None) -> str:
+    """원장 행(INB_CHG_HEADER) → 슬랙 본문. 새 입고일이 발매일보다 늦으면 '예약발매 확인' 꼬리."""
+    md = lambda x: f"{int(x[5:7])}/{int(x[8:10])}" if x else "-"
+    lines = []
+    for k, r in enumerate(rows[:30]):
+        old, new, launch = r[5], r[6], (r[7] if len(r) > 7 else "")
+        tail = f" (발매 {md(launch)})" if launch else ""
+        if launch and new > launch:
+            tail = f" — 발매일 {md(launch)}보다 늦어요, 예약발매 확인 필요"
+        lines.append(f":small_orange_diamond: [{r[1]}] {r[2]} {r[3][:30]} — {md(old)} → {md(new)}{tail}" + (who[k] if who else ""))
+    return (("[시험] " if test else "") + ":package: 상품 입고 예정일이 변경되었어요!\n" + "\n".join(lines)
+            + ("" if len(rows) <= 30 else f"\n… 외 {len(rows) - 30}건")
+            + "\n:speech_balloon: 자세한 사유는 담당 소싱에게 문의 부탁드려요!"
+            + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
+
+
+def _notify_inb(sheets, now: _dt.datetime) -> None:
+    _ensure(sheets, INB_CHG_TAB, INB_CHG_HEADER)
+    rows = sheets.spreadsheets().values().get(spreadsheetId=APP_SHEET_ID, range=f"'{INB_CHG_TAB}'!A2:I").execute().get("values", [])
+    todo = [(i, r) for i, r in enumerate(rows) if len(r) >= 7 and not (r[8] if len(r) > 8 else "").strip()]
+    if not todo:
+        return
+    if INB_CHG_LIVE and alert_route.ALERT_LIVE:
+        ok = alert_route.deliver(todo, "inb_chg", _ctx_of, _router(sheets),
+                                 lambda rs, who=None: format_inb(rs, who=who),
+                                 lambda m, lb, t: send_changes(m, label=lb, targets=t), "입고 예정일 변경 알림")
+        tag = ""
+    else:                                # 시험 — 수영님 DM 한 통
+        ok = {i for i, _ in todo} if send_changes(format_inb([r for _, r in todo], test=True),
+                                                  label="입고 예정일 변경 알림[TEST]", targets=alert_route.STRATEGY_DM) else set()
+        tag = "TEST "
+    if not ok:                           # 기록은 발송 성공 시에만([[CLAUDE 1-3]])
+        print(f"[plan] 입고 예정일 변경 알림 미발송 {len(todo)}건 — 원장에 '보냄' 표시 안 함")
+        return
+    sent = tag + now.strftime("%Y-%m-%d %H:%M")
+    data = [{"range": f"'{INB_CHG_TAB}'!I{i + 2}", "values": [[sent]]} for i, _ in todo if i in ok]
+    sheets.spreadsheets().values().batchUpdate(spreadsheetId=APP_SHEET_ID, body={"valueInputOption": "RAW", "data": data}).execute()
+    print(f"[plan] 입고 예정일 변경 알림 {len(data)}건 발송({'LIVE' if not tag else 'TEST'})")
+
+
 # ── 촬샘 입고 알림(사용자 지시 2026-11-11) ────────────────────────────────────────────────────
 #   ①예정일 변경 — 발매일 변경과 같은 방식(스냅샷 날짜 집합 비교, 빠진 날↔생긴 날 짝만 '변경'). 담당 소싱을 같이 적는다.
 #     ('누가 바꿨는지'는 칸 단위 편집자를 API 로 못 읽어 담당 소싱으로 대신 — 사용자 확정)
@@ -1066,6 +1188,7 @@ def main() -> None:
         write(svc["sheets"], grid, f"발매 파이프라인 · 발매일=시즌 작업의뢰 '발매1' · 입고=WMS 업체 입고(품번) · 예약발매=비제스트 예약 배송 이력 "
                                    f"· 온라인=판매중 전환 · 분배=매장 출고(부문 대시보드 매장 기준) · 생성 {now:%Y-%m-%d %H:%M} KST")
         track_changes(svc["sheets"], grid, now)
+        track_inb(svc["sheets"], grid, now)
         track_shoot(svc["sheets"], plans, now, apply=True)
     else:
         track_shoot(svc["sheets"], plans, now, apply=False)

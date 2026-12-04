@@ -38,7 +38,8 @@ ALERT_LIVE = True   # 2026-11-17 16시 사용자 지시 "오늘것부터" — �
 STRATEGY_DM = ["U09BU1F85TR"]          # 수영님 — 전체 사본 · 시험본 · 담당자 미매핑 건
 ROUTES = {
     "launch_chg": ("md", "ds", "content", "online", "offline"),   # 디자인실(PLM ds_nm) 추가(사용자 11/17)   # 소싱 제외·오프라인실(상품컨트롤) 포함(사용자 11/17)
-    "shoot_chg": ("md", "content"),                   # 소싱 제외 — 촬샘일을 바꾸는 주체(사용자 11/17)
+    "inb_chg": ("md", "ds", "content", "online", "offline"),   # 상품 입고 예정일 변경 = 발매일 변경과 같은 팀, 소싱은 바꾸는 주체라 제외(사용자 12/4)
+    "shoot_chg": ("md", "content"),                  # 소싱 제외 — 촬샘일을 바꾸는 주체(사용자 11/17)
     "shoot_miss": ("md", "sc", "content", "online"),
     "shoot_pre": ("md", "sc"),                        # D-7 독촉 = 기획·소싱만(사용자 11/17)
 }
