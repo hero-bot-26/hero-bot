@@ -70,17 +70,32 @@ _PURGE_OVERLAY_JS = r"""
             el.remove();
         }
     }
-    // 전면 백드롭 — 뷰포트를 거의 다 덮는 fixed + 높은 z-index 요소만. (GNB/플로팅 버튼은
-    // 높이 조건에 걸리지 않아 살아남는다.)
+    // 전면 백드롭 — 뷰포트를 거의 다 덮는 fixed 요소 중 ① 높은 z-index 이거나 ② 반투명 딤
+    // (배경 알파 0<a<1 · backdrop-filter). (GNB/플로팅 버튼은 높이 조건에 걸리지 않아 살아남는다.)
+    // ②: 2026-12 'AI 랭킹 분석' 코치마크 딤막(검정 알파≈0.42, 뷰포트 크기)이 z<100 이라 ①만으로는
+    // 안 걸려 캡처 전체가 회색으로 나갔다.
+    const alphaOf = c => {
+        const m = /rgba?\(([^)]+)\)/.exec(c || '');
+        if (!m) return 0;
+        const p = m[1].split(/[ ,\/]+/).filter(Boolean);
+        return p.length >= 4 ? parseFloat(p[3]) : 1;
+    };
     for (const el of Array.from(document.body.querySelectorAll('*'))) {
         if (!el.isConnected) continue;
         const cs = getComputedStyle(el);
+        // 거대한 box-shadow 스포트라이트(대상 요소 주변을 그림자로 어둡게) — 그림자만 끈다
+        if (/\b\d{4,}px/.test(cs.boxShadow || '')) {
+            el.style.setProperty('box-shadow', 'none', 'important');
+            gone.push('spotlight-shadow');
+        }
         if (cs.position !== 'fixed') continue;
-        const z = parseInt(cs.zIndex || '0', 10) || 0;
-        if (z < 100) continue;
         const r = el.getBoundingClientRect();
-        if (r.width >= window.innerWidth * 0.95 && r.height >= window.innerHeight * 0.95) {
-            gone.push('overlay:z' + z);
+        if (!(r.width >= window.innerWidth * 0.95 && r.height >= window.innerHeight * 0.95)) continue;
+        const z = parseInt(cs.zIndex || '0', 10) || 0;
+        const a = alphaOf(cs.backgroundColor);
+        const dim = (a > 0 && a < 1) || (cs.backdropFilter && cs.backdropFilter !== 'none');
+        if (z >= 100 || dim) {
+            gone.push('overlay:z' + z + (dim ? ':dim' + a : ''));
             el.remove();
         }
     }
@@ -100,10 +115,22 @@ _PURGE_OVERLAY_JS = r"""
 # 가린다(2026-12 확인). 높이 0짜리 <aside> 래퍼라 _PURGE_OVERLAY_JS(95% 덮는 막만)에 안 걸림.
 # "AI 랭킹 분석" 코치마크(파란 말풍선, role=dialog 200x90)는 무작위로 늦게 떠서 모달 제거 뒤에 나타남.
 # 리렌더·지연 등장에도 살아남도록 요소 조작 대신 스타일 태그로 숨긴다.
+# 코치마크는 말풍선만이 아니라 딤 배경막·스크롤 락까지 같이 건다(2026-12-04 CI 캡처: 상단 900px
+# 회색 + 그 아래 공백). 그래서 코치마크 전체를 display:none 하고, 스크롤 락(react-remove-scroll 의
+# body[data-scroll-locked]{overflow:hidden!important})을 더 강한 선택자로 되돌린다.
 _HIDE_FLOATING_CSS = """
-aside:has([class*="_fab"]), [class*="_fab"], [class*="_gnb__tooltip"],
-[class*="AiCommentaryCoachmark__TooltipContent"] {
+aside:has([class*="_fab"]), [class*="_fab"], [class*="_gnb__tooltip"] {
     visibility: hidden !important;
+}
+[class*="AiCommentaryCoachmark"], [class*="Coachmark__Overlay"], [class*="Coachmark__Dim"], [class*="Coachmark__Backdrop"] {
+    display: none !important;
+}
+html body, html body[data-scroll-locked] {
+    overflow: visible !important;
+    overflow-y: visible !important;
+    position: static !important;
+    margin-right: 0 !important;
+    padding-right: 0 !important;
 }
 """
 
@@ -152,6 +179,24 @@ _FIND_RANK_BOTTOM_JS = r"""
     return Math.ceil(last.y + last.height + 160);
 }
 """
+
+
+def _clear_late_overlays(page) -> list:
+    """늦게 뜬 모달·코치마크·딤막을 다시 걷는다. 걷어낸 항목 목록 반환(없으면 빈 리스트)."""
+    gone: list = []
+    try:
+        page.keyboard.press("Escape")
+    except Exception:
+        pass
+    try:
+        gone += page.evaluate(_DISMISS_MODAL_JS) or []
+        gone += page.evaluate(_PURGE_OVERLAY_JS) or []
+    except Exception:
+        pass
+    if gone:
+        page.wait_for_timeout(400)
+        print(f"[musinsa_screenshot] 늦게 뜬 오버레이 제거: {gone}")
+    return gone
 
 
 def screenshot_ranking_full_page(
@@ -203,10 +248,17 @@ def screenshot_ranking_full_page(
                 pass
 
             if not crop_to_rank or crop_to_rank <= 0:
+                _clear_late_overlays(page)
                 return page.screenshot(full_page=True, type="png")
 
             # lazy-load 카드 + 이미지 onload 안정화
             page.evaluate(_TRIGGER_LAZY_LOAD_JS)
+
+            # 코치마크는 무작위로 늦게(lazy-load 스크롤 도중에도) 뜬다 → 찍기 직전에 한 번 더 걷는다.
+            # 걷힌 게 있으면 스크롤 락 동안 안 그려진 카드가 있으니 lazy-load 를 다시 돈다.
+            if _clear_late_overlays(page):
+                page.evaluate(_TRIGGER_LAZY_LOAD_JS)
+                _clear_late_overlays(page)
 
             clip_height = page.evaluate(_FIND_RANK_BOTTOM_JS, int(crop_to_rank))
             if not clip_height:
