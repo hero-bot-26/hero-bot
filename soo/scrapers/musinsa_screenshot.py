@@ -182,14 +182,16 @@ _FIND_RANK_BOTTOM_JS = r"""
 
 
 def _clear_late_overlays(page) -> list:
-    """늦게 뜬 모달·코치마크·딤막을 다시 걷는다. 걷어낸 항목 목록 반환(없으면 빈 리스트)."""
+    """늦게 뜬 코치마크·딤막을 DOM 에서만 걷는다. 걷어낸 항목 목록 반환(없으면 빈 리스트).
+
+    ★ 여기서는 버튼 클릭·Escape 를 하지 않는다(2026-12-07). 페이지가 다 그려진 뒤 숨겨 둔
+    코치마크의 '닫기'를 누르면 랭킹 목록이 다시 불려 오다 실패해 무신사 에러 화면
+    ("서비스 접속이 원활하지 않습니다")이 캡처됐다 — 12/4 15시~12/7 35장. 로그상 이 함수가
+    '닫기'를 두 번 누른 캡처는 전부 에러, 한 번이면 전부 정상. 첫 로드 직후 모달 닫기는
+    그대로 둔다(몇 달간 문제없던 경로).
+    """
     gone: list = []
     try:
-        page.keyboard.press("Escape")
-    except Exception:
-        pass
-    try:
-        gone += page.evaluate(_DISMISS_MODAL_JS) or []
         gone += page.evaluate(_PURGE_OVERLAY_JS) or []
     except Exception:
         pass
@@ -199,18 +201,42 @@ def _clear_late_overlays(page) -> list:
     return gone
 
 
+# 무신사가 랭킹 목록을 못 불러오면 본문 자리에 이 문구만 남긴 에러 화면을 그린다(헤더·푸터는 정상).
+# 이걸 그대로 찍으면 슬랙에 빈 화면이 나가므로, 찍기 전에 확인하고 다시 불러온다.
+_ERROR_PAGE_MARKERS = ("서비스 접속이 원활하지 않습니다",)
+_IS_ERROR_PAGE_JS = r"""
+(markers) => {
+    const t = (document.body && document.body.innerText) || '';
+    return markers.some(m => t.includes(m));
+}
+"""
+
+
+class RankingErrorPage(RuntimeError):
+    """재시도 후에도 무신사 에러 화면만 나올 때. 호출부는 캡처 실패로 처리(사진 없이 진행)."""
+
+
+def _is_error_page(page) -> bool:
+    try:
+        return bool(page.evaluate(_IS_ERROR_PAGE_JS, list(_ERROR_PAGE_MARKERS)))
+    except Exception:
+        return False
+
+
 def screenshot_ranking_full_page(
     section_id: int = 199,
     timeout_ms: int = 30000,
     viewport_width: int = 1280,
     crop_to_rank: int | None = 12,
     gf: str = "A",
+    max_attempts: int = 3,
 ) -> bytes:
     """무신사 랭킹 페이지 PNG 바이트 반환.
 
     crop_to_rank: 해당 순위까지만 보이게 하단 자름. None/0이면 풀페이지.
                   카드를 N개 못 찾으면 풀페이지로 fallback.
     gf: "A"(전체) / "M"(남자) / "F"(여자). URL의 gf 파라미터로 들어감.
+    max_attempts: 무신사 에러 화면이면 새 탭으로 다시 불러오는 횟수. 끝까지 에러면 RankingErrorPage.
     """
     url = _RANKING_URL_TEMPLATE.format(section_id=section_id, gf=gf)
     with sync_playwright() as p:
@@ -221,53 +247,79 @@ def screenshot_ranking_full_page(
                 user_agent=_USER_AGENT,
                 locale="ko-KR",
             )
-            page = context.new_page()
-            page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
-            # 동적 로드되는 상품 카드들이 그려질 시간 확보 (networkidle은 광고 등으로 안 끝날 때 있음)
-            page.wait_for_timeout(2500)
-
-            # 행사 스플래쉬가 (skip_bf 우회 실패로) 떠 있으면 닫고 랭킹 페이지 재안정화
-            try:
-                if page.evaluate(_DISMISS_SPLASH_JS):
-                    page.wait_for_timeout(2000)
-            except Exception:
-                pass
-
-            # 안내 모달(랭킹 아카이브 튜토리얼 등) 닫기 → 남은 다이얼로그/백드롭 강제 제거
-            try:
-                if page.evaluate(_DISMISS_MODAL_JS):
-                    page.wait_for_timeout(800)
-                page.evaluate(_PURGE_OVERLAY_JS)
-            except Exception:
-                pass
-
-            # 하단 플로팅 바·말풍선 숨김 (카드 가림 방지)
-            try:
-                page.add_style_tag(content=_HIDE_FLOATING_CSS)
-            except Exception:
-                pass
-
-            if not crop_to_rank or crop_to_rank <= 0:
-                _clear_late_overlays(page)
-                return page.screenshot(full_page=True, type="png")
-
-            # lazy-load 카드 + 이미지 onload 안정화
-            page.evaluate(_TRIGGER_LAZY_LOAD_JS)
-
-            # 코치마크는 무작위로 늦게(lazy-load 스크롤 도중에도) 뜬다 → 찍기 직전에 한 번 더 걷는다.
-            # 걷힌 게 있으면 스크롤 락 동안 안 그려진 카드가 있으니 lazy-load 를 다시 돈다.
-            if _clear_late_overlays(page):
-                page.evaluate(_TRIGGER_LAZY_LOAD_JS)
-                _clear_late_overlays(page)
-
-            clip_height = page.evaluate(_FIND_RANK_BOTTOM_JS, int(crop_to_rank))
-            if not clip_height:
-                return page.screenshot(full_page=True, type="png")
-
-            return page.screenshot(
-                full_page=True,
-                clip={"x": 0, "y": 0, "width": viewport_width, "height": int(clip_height)},
-                type="png",
-            )
+            last_err = ""
+            for attempt in range(1, max_attempts + 1):
+                page = context.new_page()
+                try:
+                    png = _capture_once(page, url, timeout_ms, viewport_width, crop_to_rank)
+                finally:
+                    page.close()
+                if png is not None:
+                    if attempt > 1:
+                        print(f"[musinsa_screenshot] 에러 화면 재시도 {attempt}회차에 정상 캡처")
+                    return png
+                last_err = f"무신사 에러 화면({_ERROR_PAGE_MARKERS[0]}) — {attempt}/{max_attempts}회"
+                print(f"[musinsa_screenshot] {last_err}")
+                if attempt < max_attempts:
+                    context.clear_cookies()
+                    import time
+                    time.sleep(3 * attempt)
+            raise RankingErrorPage(last_err)
         finally:
             browser.close()
+
+
+def _capture_once(page, url, timeout_ms, viewport_width, crop_to_rank):
+    """한 번 불러와 찍는다. 찍기 직전 에러 화면이면 None."""
+    page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
+    # 동적 로드되는 상품 카드들이 그려질 시간 확보 (networkidle은 광고 등으로 안 끝날 때 있음)
+    page.wait_for_timeout(2500)
+
+    # 행사 스플래쉬가 (skip_bf 우회 실패로) 떠 있으면 닫고 랭킹 페이지 재안정화
+    try:
+        if page.evaluate(_DISMISS_SPLASH_JS):
+            page.wait_for_timeout(2000)
+    except Exception:
+        pass
+
+    # 안내 모달(랭킹 아카이브 튜토리얼 등) 닫기 → 남은 다이얼로그/백드롭 강제 제거
+    try:
+        if page.evaluate(_DISMISS_MODAL_JS):
+            page.wait_for_timeout(800)
+        page.evaluate(_PURGE_OVERLAY_JS)
+    except Exception:
+        pass
+
+    # 하단 플로팅 바·말풍선 숨김 (카드 가림 방지)
+    try:
+        page.add_style_tag(content=_HIDE_FLOATING_CSS)
+    except Exception:
+        pass
+
+    if not crop_to_rank or crop_to_rank <= 0:
+        _clear_late_overlays(page)
+        if _is_error_page(page):
+            return None
+        return page.screenshot(full_page=True, type="png")
+
+    # lazy-load 카드 + 이미지 onload 안정화
+    page.evaluate(_TRIGGER_LAZY_LOAD_JS)
+
+    # 코치마크는 무작위로 늦게(lazy-load 스크롤 도중에도) 뜬다 → 찍기 직전에 한 번 더 걷는다.
+    # 걷힌 게 있으면 스크롤 락 동안 안 그려진 카드가 있으니 lazy-load 를 다시 돈다.
+    if _clear_late_overlays(page):
+        page.evaluate(_TRIGGER_LAZY_LOAD_JS)
+        _clear_late_overlays(page)
+
+    if _is_error_page(page):
+        return None
+
+    clip_height = page.evaluate(_FIND_RANK_BOTTOM_JS, int(crop_to_rank))
+    if not clip_height:
+        return page.screenshot(full_page=True, type="png")
+
+    return page.screenshot(
+        full_page=True,
+        clip={"x": 0, "y": 0, "width": viewport_width, "height": int(clip_height)},
+        type="png",
+    )
