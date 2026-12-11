@@ -4,7 +4,7 @@
 XLOOKUP 으로 끌어온다. RAW 탭은 운영이 처음 한 번 값으로 붙여넣고, 이후 일정이 바뀔 때마다 **콘텐츠가 손으로 한 칸씩**
 고쳐 왔다 → 11/27·12/2 발매일 변경이 빠진 채 멈춰 있었고 27SS 는 25줄뿐이었다.
 
-  '작업용_26f/w ver.'    ← 26FW·27SS 작업의뢰 '발매1'  (품번 1줄 · 발매일·촬샘·입고 일정)
+  '작업용_26f/w ver.'    ← 26FW·27SS 작업의뢰 '발매1'  (품번 1줄로 접음 — 27SS 발매1 은 12/10부터 컬러 줄 · 발매일·촬샘·입고 일정)
   '작업용_26f/w ver.(2)' ← 26FW·27SS 작업의뢰 '기획시트' (품번×컬러 1줄 · DS/MD/SC 담당)
 
 ★열은 라벨로 맞춘다([[CLAUDE 1-1]]) — 두 시즌 발매1 의 열 배치가 다르다(26FW '요청'·'bizest재고', 27SS '실 입고일' 2번).
@@ -115,13 +115,76 @@ def build_plan_rows(grids: dict, target_hdr: list[str]) -> tuple[list[list[str]]
             row = [(str(r[m[j]]).strip() if j in m and m[j] < len(r) else "") for j in range(len(target_hdr))]
             for j, lb in enumerate(target_hdr):
                 row[j] = VALUE_FIX.get(_n(lb), {}).get(row[j], row[j])
-            rows.append(row)
+            rows.append(row + [season])                    # 시즌 꼬리 — collapse_style 이 떼어 낸다
             n += 1
         if n < MIN_ROWS["발매1"]:
             raise RuntimeError(f"[{season}] 발매1 {n}행 < {MIN_ROWS['발매1']} — 반쯤 읽은 것으로 보고 쓰지 않는다")
         info[season] = {"rows": n, "map": {target_hdr[j]: g[hi][i] for j, i in sorted(m.items())},
                         "unmapped": [target_hdr[j] for j in range(len(target_hdr)) if _n(target_hdr[j]) and j not in m]}
+    rows, info["collapse"] = collapse_style(rows, target_hdr)
     return rows, info
+
+
+def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None = None) -> tuple[list[list[str]], dict]:
+    """품번 1줄로 접는다 — [2026년] 탭은 품번(I)으로 XLOOKUP 해 **첫 줄**만 집는다(보호 범위라 수식은 리테일 소관).
+
+    2026-12-10 27SS 발매1 이 품번×컬러 줄로 바뀌었다(기획MD 관리, E 품번·F 컬러·G 품번-컬러). 그대로 쓰면 같은 품번이
+    여러 줄 → 26FW 캐리오버 줄이나 첫 컬러 값을 집고, SKU 칸이 1 이라 순번이 '2/1'(12/11 19행).
+      · 시즌: 다가오는 발매(오늘-14일 이후)가 있는 시즌 중 가장 이른 발매 시즌, 없으면 뒤 시즌(27SS)
+      · 같은 시즌 여러 줄: SKU = 줄 수(컬러 단위 줄일 때) · 예정일 = 가장 늦은 날 · 실 입고일 = **전 컬러 다 들어왔을 때만** 가장 늦은 날
+        · 예약여부 = 한 컬러라도 예약 · 나머지 = 첫 줄
+    rows 의 마지막 원소는 시즌(build 가 붙임) — 여기서 떼어 낸다."""
+    today = today or (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).date()
+    lab = [_n(x) for x in hdr]
+    J = lambda name, nth=0: [j for j, x in enumerate(lab) if x == name][nth]
+    sty_j, plan_j, sku_j = J("스타일넘버"), J("발매일"), J("SKU")
+    due_js = [j for j, x in enumerate(lab) if x in ("예정일", "입고예정일")]
+    done_js = [j for j, x in enumerate(lab) if x == "실입고일"]
+    pre_j = next((j for j, x in enumerate(lab) if x == "예약여부"), None)
+    by: dict[str, dict[str, list]] = collections.defaultdict(lambda: collections.defaultdict(list))
+    order: list[str] = []
+    for r in rows:
+        season, r = r[-1], r[:-1]
+        if r[sty_j] not in by:
+            order.append(r[sty_j])
+        by[r[sty_j]][season].append(r)
+    d = lambda s: work_req.norm_date(s)
+    st = collections.Counter()
+    out = []
+    for sty in order:
+        seasons = by[sty]
+        if len(seasons) > 1:
+            st["시즌 겹침(캐리오버)"] += 1
+            up = [(min(x for x in (d(r[plan_j]) for r in rs) if x and x >= today - _dt.timedelta(days=14)), s)
+                  for s, rs in seasons.items() if any((x := d(r[plan_j])) and x >= today - _dt.timedelta(days=14) for r in rs)]
+            season = min(up)[1] if up else sorted(seasons)[-1]
+        else:
+            season = next(iter(seasons))
+        rs = seasons[season]
+        if len(rs) == 1:
+            out.append(rs[0])
+            continue
+        st[f"{season} 여러 줄 접음"] += 1
+        row = list(rs[0])
+        if all(str(r[sku_j]).strip() in ("1", "") for r in rs):      # 컬러 단위 줄(27SS) — 줄 수가 SKU 수
+            row[sku_j] = str(len(rs))
+        for j in due_js:
+            ds = [(d(r[j]), r[j]) for r in rs if d(r[j])]
+            if ds:
+                row[j] = max(ds)[1]
+        for j in done_js:
+            ds = [(d(r[j]), r[j]) for r in rs if str(r[j]).strip()]
+            row[j] = max(ds, key=lambda x: x[0] or _dt.date.min)[1] if len(ds) == len(rs) else ""
+            if len(ds) != len(rs) and ds:
+                st["일부 컬러만 입고 → 빈칸"] += 1
+        if pre_j is not None and any("예약" in str(r[pre_j]) or "예발" in str(r[pre_j]) for r in rs):
+            row[pre_j] = next(r[pre_j] for r in rs if "예약" in str(r[pre_j]) or "예발" in str(r[pre_j]))
+        if len({d(r[plan_j]) for r in rs}) > 1:
+            st["컬러별 발매일 다름(첫 줄 유지)"] += 1
+        out.append(row)
+    keys = [r[sty_j] for r in out]
+    assert len(keys) == len(set(keys)), "품번 중복이 남았다"
+    return out, dict(st)
 
 
 def build_sku_rows(grids: dict, target_hdr: list[str]) -> tuple[list[list[str]], dict]:
