@@ -271,16 +271,23 @@ def sync_tab(sheets, tab: str, hdr_row: int, data_row: int, new_rows: list[list[
         new.setdefault(r[key_j], r)
     chg = collections.Counter()
     ex = collections.defaultdict(list)
+    blanked = 0
     for k in set(old) & set(new):
         for j in range(width):
             if not _same(old[k][j], new[k][j]):
                 chg[hdr[j] or _col(j + 1)] += 1
+                blanked += bool(_n(old[k][j])) and not _n(new[k][j])
                 if len(ex[hdr[j]]) < 3:
                     ex[hdr[j]].append((k, old[k][j], new[k][j]))
     st = {"tab": tab, "기존 행": len(cur), "새 행": len(rows), "원천 행": len(new_rows), "유지(원천에 없음)": len(keep),
           "새로 생기는 키": len(set(new) - set(old)), "사라지는 키": len(set(old) - set(new)), "열별 바뀌는 키": dict(chg.most_common()),
           "예": {k: v for k, v in ex.items()}}
-    if not apply:
+    # ★반쯤 읽은 원천 가드 — 12/11 작업의뢰 기획시트에 행이 대량으로 붙는 동안 발매1 수식이 재계산 중이라 상품 실입고일
+    #   89품번이 빈칸으로 읽혔고, 다음 실행엔 다시 채워졌다([[CLAUDE 1-4]]). 채워져 있던 칸이 한꺼번에 비면 쓰지 않는다.
+    lim = max(20, len(old) // 50)
+    if blanked > lim:
+        st["skip"] = f"원천 불안정 의심 — 채워진 칸이 빈칸으로 {blanked}개(한도 {lim}) — 이번엔 쓰지 않는다"
+    if not apply or st.get("skip"):
         return st
     # 매시 실행 — 바뀐 게 없으면 쓰지 않는다(멱등 [[CLAUDE 1-7]]: 재실행 0건, 남의 라이브 시트 편집 이력을 매시간 남기지 않게)
     if not chg and not st["새로 생기는 키"] and not st["사라지는 키"] and len(rows) == len(cur):
