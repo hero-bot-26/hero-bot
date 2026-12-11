@@ -215,7 +215,14 @@ def build_sku_rows(grids: dict, target_hdr: list[str]) -> tuple[list[list[str]],
 def merge_keep(new: list[list[str]], cur: list[list[str]], key_j: int, width: int) -> tuple[list[list[str]], list[list[str]]]:
     """원천에 없는 키의 기존 행은 뒤에 그대로 붙인다(콘텐츠가 손으로 추가한 행)."""
     have = {r[key_j] for r in new}
-    keep = [(r + [""] * width)[:width] for r in cur if len(r) > key_j and str(r[key_j]).strip() and str(r[key_j]).strip() not in have]
+    keep, seen = [], set()
+    for r in cur:
+        if len(r) > key_j and str(r[key_j]).strip() and str(r[key_j]).strip() not in have:
+            row = (r + [""] * width)[:width]
+            if tuple(row) in seen:          # 완전히 같은 줄만 뺀다 — 12/10 컬러 줄 시절에 쓴 뒤 원천에서 빠진 품번(파자마 6종)
+                continue
+            seen.add(tuple(row))
+            keep.append(row)
     return new + keep, keep
 
 
