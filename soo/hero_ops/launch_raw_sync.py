@@ -27,10 +27,14 @@ from soo.auth import build_services, get_credentials
 from soo.hero_ops import source_registry, work_req
 
 HERO = Path(__file__).resolve().parents[2]
-SHEET_ID = "1HLvSXgB-wqjl8QIyZf9tDEp__q9HIQTlEtO6fHj7LSI"      # 발매 예정 리스트
+SHEET_ID = "1HLvSXgB-wqjl8QIyZf9tDEp__q9HIQTlEtO6fHj7LSI"      # 발매 예정 리스트(원본, 리테일 상품운영)
+COPY_ID = "1rRBEXqD26VXeNciGL0Hz-5c3Y9ImEyFn-GiF1Lg8veI"       # 콘텐츠팀 이관본(12/11 사본) — 탭 ID 는 사본도 같다
+TARGETS = ((SHEET_ID, "원본"), (COPY_ID, "이관본"))
 PLAN_TAB = (1485253575, "작업용_26f/w ver.")                    # (sheetId, 이름) — 이름이 바뀌어도 ID 로 찾는다
 SKU_TAB = (1995254022, "작업용_26f/w ver.(2)")
-PLAN_HDR, PLAN_DATA = 6, 8        # 세부 라벨 6행(묶음 5행) · 7행 합계 · 8행부터 데이터
+DETAIL_TAB = "컬러 상세"           # 이관본에만 있는 탭 — 있으면 품번×컬러 줄을 그대로 쓴다(없으면 건너뜀)
+# 세부 라벨 6행(묶음 5행) · 7행부터 데이터. (12/11 까지 8행으로 잡아 7행 MMFCTAD50 낡은 줄이 남아 [2026년] 첫 매치가 됐다)
+PLAN_HDR, PLAN_DATA = 6, 7
 SKU_HDR, SKU_DATA = 5, 6
 # 대상 라벨 → 원천에서 같은 뜻의 라벨(공백 제거 비교). 순서 짝짓기는 '대표 라벨' 기준으로 센다.
 SYN = {"상품명": ("상품명", "스타일명"), "입고예정일": "예정일", "예약여부": "예발여부", "실입고→발매": ("실입고→발매", "상품입고→발매"),
@@ -45,8 +49,8 @@ def _n(x) -> str:
     return re.sub(r"\s+", "", str(x or ""))
 
 
-def _tab_name(sheets, sid_name: tuple[int, str]) -> str:
-    meta = sheets.spreadsheets().get(spreadsheetId=SHEET_ID, fields="sheets.properties(sheetId,title)").execute()
+def _tab_name(sheets, sid_name: tuple[int, str], sheet_id: str = SHEET_ID) -> str:
+    meta = sheets.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(sheetId,title)").execute()
     for s in meta["sheets"]:
         if s["properties"]["sheetId"] == sid_name[0]:
             return s["properties"]["title"]
@@ -122,7 +126,101 @@ def build_plan_rows(grids: dict, target_hdr: list[str]) -> tuple[list[list[str]]
         info[season] = {"rows": n, "map": {target_hdr[j]: g[hi][i] for j, i in sorted(m.items())},
                         "unmapped": [target_hdr[j] for j in range(len(target_hdr)) if _n(target_hdr[j]) and j not in m]}
     rows, info["collapse"] = collapse_style(rows, target_hdr)
+    gj = next((j for j, lb in enumerate(target_hdr) if _n(lb) == "성별"), None)
+    if gj is not None:                                     # 이관본만 — 콘텐츠 실무 요청 '성별 필터'(12/11 양도원님)
+        gm = gender_map(grids)
+        for r in rows:
+            r[gj] = gender_of(r[key_j], gm)
+        info["성별"] = dict(collections.Counter(r[gj] or "(빈칸)" for r in rows))
     return rows, info
+
+
+GENDER_OK = ("남성", "여성", "키즈", "공용")
+GENDER_PREFIX = {"MM": "남성", "MW": "여성", "MK": "키즈"}
+
+
+def gender_map(grids: dict) -> dict[str, str]:
+    """품번 → 기획시트 '판매 성별'(컬러 줄 다수결). 발매1 '성별구분'은 구분='제품'일 때만 이 열을 끌어온다 — 원천은 기획시트."""
+    cnt: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for season in ("26FW", "27SS"):
+        g = grids[(season, "기획")]
+        hi = _hdr_row(g, ("신품번 + SKU", "DS", "MD", "SC"))
+        sk = next(i for i, x in enumerate(g[hi]) if _n(x) == "신품번+SKU")
+        gj = next((i for i, x in enumerate(g[hi]) if _n(x) == "판매성별"), None)
+        if gj is None:
+            print(f"[raw] {season} 기획시트에 '판매 성별' 라벨 없음 — 품번 앞자리로만 채운다")
+            continue
+        for r in g[hi + 1:]:
+            sty = str(r[sk - 1]).strip() if sk - 1 < len(r) else ""
+            v = str(r[gj]).strip() if gj < len(r) else ""
+            if STYLE_RE.fullmatch(sty) and v in GENDER_OK:
+                cnt[sty][v] += 1
+    return {k: c.most_common(1)[0][0] for k, c in cnt.items()}
+
+
+def gender_of(sty: str, gm: dict[str, str]) -> str:
+    """기획시트 판매 성별 → 없으면 품번 앞자리(MM 남성·MW 여성·MK 키즈 — (2)탭 실측 12/11 빈칸 1,143줄이 전부 MM/MW). ME(제품·신발)는 기획시트에만."""
+    return gm.get(sty) or GENDER_PREFIX.get(sty[:2], "")
+
+
+# 이관본 '컬러 상세' 탭 열: (표시 라벨, 발매1 라벨, 같은 라벨 중 몇 번째) — 시즌·성별은 계산
+DETAIL_COLS = (("시즌", None, 0), ("발매일", "발매일", 0), ("요일", "요일", 0), ("품번", "스타일넘버", 0), ("컬러", "컬러코드", 0),
+               ("품번-컬러", "품번-컬러", 0), ("구분", "구분", 0), ("성별", None, 0), ("아이템", "아이템", 0), ("상품명", "스타일명", 0),
+               ("스타일 SKU", "스타일SKU", 0), ("기획수량", "기획수량", 0), ("촬샘 입고예정일", "예정일", 0), ("촬샘 업체수령일", "업체수령일", 0),
+               ("촬샘 입고완료", "실입고일", 0), ("상품 입고예정일", "예정일", 1), ("상품 실입고일", "실입고일", 1),
+               ("예약여부", "예발여부", 0), ("가안 담당", "가안담당", 0), ("발매 이슈", "발매이슈", 0))
+
+
+def build_detail_rows(grids: dict) -> tuple[list[list[str]], dict]:
+    """발매1 을 접지 않고 품번×컬러 줄 그대로(27SS) — 26FW 는 원래 품번 줄이라 컬러 칸이 빈다. 발매일·품번·컬러 순 정렬."""
+    gm = gender_map(grids)
+    rows, info = [], {}
+    for season in ("26FW", "27SS"):
+        g = grids[(season, "발매1")]
+        hi = _hdr_row(g, ("발매일", "스타일넘버"))
+        pos = collections.defaultdict(list)
+        for i, x in enumerate(g[hi]):
+            if _n(x):
+                pos[_n(x)].append(i)
+        src = [(pos[_n(lb)][nth] if lb and len(pos.get(_n(lb), [])) > nth else None) for _, lb, nth in DETAIL_COLS]
+        info[season] = [DETAIL_COLS[k][0] for k, i in enumerate(src) if i is None and DETAIL_COLS[k][1]]
+        sj = src[[c[0] for c in DETAIL_COLS].index("품번")]
+        for r in g[hi + 1:]:
+            sty = str(r[sj]).strip() if sj < len(r) else ""
+            if not STYLE_RE.fullmatch(sty):
+                continue
+            row = [(str(r[i]).strip() if i is not None and i < len(r) else "") for i in src]
+            row[0], row[7] = season, gender_of(sty, gm)
+            dd = work_req.norm_date(row[1])                # 발매1 요일 칸은 내보내기에서 '미정'으로 온다 — 발매일로 계산
+            row[2] = "월화수목금토일"[dd.weekday()] if dd else ""
+            row[17] = VALUE_FIX["예약여부"].get(row[17], row[17])
+            rows.append(row)
+    d = work_req.norm_date
+    rows.sort(key=lambda r: (d(r[1]) or _dt.date.max, r[3], r[4]))
+    return rows, info
+
+
+def sync_detail(sheets, sheet_id: str, rows: list[list[str]], apply: bool) -> dict:
+    """'컬러 상세' 탭 전체 재작성(사람이 쓰지 않는 계산 탭) — 덮어쓴 뒤 꼬리만 지운다. 바뀐 게 없으면 쓰지 않는다."""
+    hdr = [c[0] for c in DETAIL_COLS]
+    width = _col(len(hdr))
+    cur = sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=f"'{DETAIL_TAB}'!A1:{width}").execute().get("values", [])
+    body = [hdr] + rows
+    norm = lambda t: [[_n(x) for x in (r + [""] * len(hdr))[:len(hdr)]] for r in t]
+    same = len(cur) == len(body) and all(all(_same(a, b) for a, b in zip(x, y)) for x, y in zip(norm(cur), norm(body)))
+    st = {"tab": DETAIL_TAB, "기존 행": max(len(cur) - 1, 0), "새 행": len(rows), "변화": not same}
+    if not apply or same:
+        return st
+    meta = sheets.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId,gridProperties)").execute()
+    p = next(x["properties"] for x in meta["sheets"] if x["properties"]["title"] == DETAIL_TAB)
+    if p["gridProperties"]["rowCount"] < len(body) + 200:
+        sheets.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": [{"updateSheetProperties": {
+            "properties": {"sheetId": p["sheetId"], "gridProperties": {"rowCount": len(body) + 200}}, "fields": "gridProperties.rowCount"}}]}).execute()
+    sheets.spreadsheets().values().update(spreadsheetId=sheet_id, range=f"'{DETAIL_TAB}'!A1", valueInputOption="USER_ENTERED",
+                                          body={"values": body}).execute()
+    if len(cur) > len(body):
+        sheets.spreadsheets().values().clear(spreadsheetId=sheet_id, range=f"'{DETAIL_TAB}'!A{len(body) + 1}:{width}{len(cur) + 5}", body={}).execute()
+    return st
 
 
 def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None = None) -> tuple[list[list[str]], dict]:
@@ -151,6 +249,7 @@ def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None
     d = lambda s: work_req.norm_date(s)
     st = collections.Counter()
     out = []
+    chosen: dict[str, list] = {}
     for sty in order:
         seasons = by[sty]
         if len(seasons) > 1:
@@ -160,7 +259,7 @@ def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None
             season = min(up)[1] if up else sorted(seasons)[-1]
         else:
             season = next(iter(seasons))
-        rs = seasons[season]
+        rs = chosen[sty] = seasons[season]
         if len(rs) == 1:
             out.append(rs[0])
             continue
@@ -182,6 +281,19 @@ def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None
         if len({d(r[plan_j]) for r in rs}) > 1:
             st["컬러별 발매일 다름(첫 줄 유지)"] += 1
         out.append(row)
+    # 이관본 상태 열(원본엔 라벨이 없어 건너뜀) — 품번 1줄을 유지하면서 컬러 차이를 글자로 싣는다
+    in_j, diff_j = next((j for j, x in enumerate(lab) if x == "입고컬러"), None), next((j for j, x in enumerate(lab) if x == "컬러별발매일"), None)
+    if in_j is not None or diff_j is not None:
+        for row in out:
+            rs = chosen[row[sty_j]]
+            color_level = all(str(r[sku_j]).strip() in ("1", "") for r in rs)
+            if in_j is not None and done_js and color_level:
+                k, n = sum(bool(str(r[done_js[-1]]).strip()) for r in rs), len(rs)
+                # 글자를 앞에 — '1/1' 만 쓰면 USER_ENTERED 가 1월 1일 날짜로 바꾼다(12/11 실측 46023)
+                row[in_j] = f"{'전체 입고' if k == n else '일부 입고' if k else '미입고'} ({k}/{n})"
+            if diff_j is not None:
+                ds = sorted({x for x in (d(r[plan_j]) for r in rs) if x})
+                row[diff_j] = f"상이 {ds[0]:%m/%d}~{ds[-1]:%m/%d}" if len(ds) > 1 else ""
     keys = [r[sty_j] for r in out]
     assert len(keys) == len(set(keys)), "품번 중복이 남았다"
     return out, dict(st)
@@ -253,12 +365,12 @@ def _col(n: int) -> str:
     return s
 
 
-def sync_tab(sheets, tab: str, hdr_row: int, data_row: int, new_rows: list[list[str]], key_label: str, apply: bool, tag: str) -> dict:
-    hdr = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{tab}'!A{hdr_row}:AZ{hdr_row}").execute().get("values", [[]])[0]
+def sync_tab(sheets, sheet_id: str, tab: str, hdr_row: int, data_row: int, new_rows: list[list[str]], key_label: str, apply: bool, tag: str) -> dict:
+    hdr = sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=f"'{tab}'!A{hdr_row}:AZ{hdr_row}").execute().get("values", [[]])[0]
     width = max(j for j, x in enumerate(hdr) if _n(x)) + 1        # 라벨 있는 열까지만 다시 쓴다
     key_j = next(j for j, x in enumerate(hdr) if _n(x) == _n(key_label))
     last = _col(width)
-    cur = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{tab}'!A{data_row}:{last}",
+    cur = sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=f"'{tab}'!A{data_row}:{last}",
                                              valueRenderOption="FORMATTED_VALUE").execute().get("values", [])
     rows, keep = merge_keep([(r + [""] * width)[:width] for r in new_rows], cur, key_j, width)
     # 변화 요약 — 키별 첫 행 기준
@@ -294,20 +406,20 @@ def sync_tab(sheets, tab: str, hdr_row: int, data_row: int, new_rows: list[list[
         st["skip"] = "변화 없음"
         return st
     BACKUP_DIR.mkdir(exist_ok=True)
-    bk = BACKUP_DIR / f"launch_raw_{SHEET_ID}_{tag}_{_dt.datetime.now():%Y%m%d_%H%M%S}.json"
+    bk = BACKUP_DIR / f"launch_raw_{sheet_id}_{tag}_{_dt.datetime.now():%Y%m%d_%H%M%S}.json"
     bk.write_text(json.dumps({"tab": tab, "range": f"A{data_row}:{last}", "values": cur}, ensure_ascii=False), encoding="utf-8")
-    meta = sheets.spreadsheets().get(spreadsheetId=SHEET_ID, fields="sheets.properties(title,sheetId,gridProperties)").execute()
+    meta = sheets.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId,gridProperties)").execute()
     p = next(x["properties"] for x in meta["sheets"] if x["properties"]["title"] == tab)
     need = data_row - 1 + len(rows) + 200
     if p["gridProperties"]["rowCount"] < need:     # 끝에만 늘린다 — 중간 삽입 없음([[CLAUDE 1-6]])
-        sheets.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"updateSheetProperties": {
+        sheets.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": [{"updateSheetProperties": {
             "properties": {"sheetId": p["sheetId"], "gridProperties": {"rowCount": need}}, "fields": "gridProperties.rowCount"}}]}).execute()
     # ★덮어쓴 뒤 꼬리만 지운다 — '먼저 지우고 쓰기'는 중간에 끊기면 잘린 탭을 남긴다([[CLAUDE 1-3]])
-    sheets.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{tab}'!A{data_row}", valueInputOption="USER_ENTERED",
+    sheets.spreadsheets().values().update(spreadsheetId=sheet_id, range=f"'{tab}'!A{data_row}", valueInputOption="USER_ENTERED",
                                           body={"values": rows}).execute()
     end = data_row + len(rows)
     if len(cur) > len(rows):
-        sheets.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{tab}'!A{end}:{last}{data_row + len(cur) + 5}", body={}).execute()
+        sheets.spreadsheets().values().clear(spreadsheetId=sheet_id, range=f"'{tab}'!A{end}:{last}{data_row + len(cur) + 5}", body={}).execute()
     st["backup"] = str(bk)
     return st
 
@@ -325,17 +437,35 @@ def main() -> None:
         season = key.split("_", 1)[1].upper()
         grids[(season, "발매1")] = work_req.load_grid(sh, dr, src["id"], src.get("tab") or "발매1")
         grids[(season, "기획")] = work_req.load_grid(sh, dr, src["id"], work_req.TAB)
-    plan_tab, sku_tab = _tab_name(sh, PLAN_TAB), _tab_name(sh, SKU_TAB)
-    ph = sh.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{plan_tab}'!A{PLAN_HDR}:AZ{PLAN_HDR}").execute()["values"][0]
-    kh = sh.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{sku_tab}'!A{SKU_HDR}:AZ{SKU_HDR}").execute()["values"][0]
+    fails = []
+    for sid, name in TARGETS:            # 원본·이관본을 같은 원천 읽기로 — 이관본 실패가 원본을 막지 않게 따로 잡는다
+        try:
+            sync_target(sh, sid, name, grids, a.apply)
+        except Exception as e:           # noqa: BLE001 — 끝에서 다시 올린다
+            print(f"[raw] [{name}] 실패: {type(e).__name__}: {e}")
+            fails.append(name)
+    if fails:
+        raise SystemExit(f"[raw] 실패한 대상: {fails}")
+
+
+def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
+    plan_tab, sku_tab = _tab_name(sh, PLAN_TAB, sid), _tab_name(sh, SKU_TAB, sid)
+    ph = sh.spreadsheets().values().get(spreadsheetId=sid, range=f"'{plan_tab}'!A{PLAN_HDR}:AZ{PLAN_HDR}").execute()["values"][0]
+    kh = sh.spreadsheets().values().get(spreadsheetId=sid, range=f"'{sku_tab}'!A{SKU_HDR}:AZ{SKU_HDR}").execute()["values"][0]
     prow, pinfo = build_plan_rows(grids, ph)
     krow, kinfo = build_sku_rows(grids, kh)
-    print("[raw] 발매1 열 매핑:", json.dumps(pinfo, ensure_ascii=False))
-    print("[raw] 기획시트 매핑 안 된 열:", json.dumps(kinfo, ensure_ascii=False))
+    print(f"[raw] [{name}] 발매1 열 매핑:", json.dumps(pinfo, ensure_ascii=False))
+    print(f"[raw] [{name}] 기획시트 매핑 안 된 열:", json.dumps(kinfo, ensure_ascii=False))
     for tab, hr, dr_, rows, key, tag in ((plan_tab, PLAN_HDR, PLAN_DATA, prow, "스타일넘버", "plan"),
                                          (sku_tab, SKU_HDR, SKU_DATA, krow, "신품번 + SKU", "sku")):
-        st = sync_tab(sh, tab, hr, dr_, rows, key, a.apply, tag)
-        print(f"[raw] {'기입' if a.apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
+        st = sync_tab(sh, sid, tab, hr, dr_, rows, key, apply, tag)
+        print(f"[raw] [{name}] {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
+    titles = {s["properties"]["title"] for s in sh.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties.title").execute()["sheets"]}
+    if DETAIL_TAB in titles:
+        drow, dinfo = build_detail_rows(grids)
+        st = sync_detail(sh, sid, drow, apply)
+        print(f"[raw] [{name}] 컬러 상세 못 찾은 열 {json.dumps(dinfo, ensure_ascii=False)} · {'기입' if apply else '드라이런'} "
+              + json.dumps(st, ensure_ascii=False))
 
 
 if __name__ == "__main__":
