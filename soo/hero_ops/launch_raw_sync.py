@@ -125,7 +125,8 @@ def build_plan_rows(grids: dict, target_hdr: list[str]) -> tuple[list[list[str]]
             raise RuntimeError(f"[{season}] 발매1 {n}행 < {MIN_ROWS['발매1']} — 반쯤 읽은 것으로 보고 쓰지 않는다")
         info[season] = {"rows": n, "map": {target_hdr[j]: g[hi][i] for j, i in sorted(m.items())},
                         "unmapped": [target_hdr[j] for j in range(len(target_hdr)) if _n(target_hdr[j]) and j not in m]}
-    rows, info["collapse"] = collapse_style(rows, target_hdr)
+    info["_season_of"] = {}                               # 품번 → RAW 가 고른 시즌(컬러 상세 조회키용, 출력 전 뗀다)
+    rows, info["collapse"] = collapse_style(rows, target_hdr, seasons_out=info["_season_of"])
     gj = next((j for j, lb in enumerate(target_hdr) if _n(lb) == "성별"), None)
     if gj is not None:                                     # 이관본만 — 콘텐츠 실무 요청 '성별 필터'(12/11 양도원님)
         gm = gender_map(grids)
@@ -168,10 +169,12 @@ DETAIL_COLS = (("시즌", None, 0), ("발매일", "발매일", 0), ("요일", "�
                ("품번-컬러", "품번-컬러", 0), ("구분", "구분", 0), ("성별", None, 0), ("아이템", "아이템", 0), ("상품명", "스타일명", 0),
                ("스타일 SKU", "스타일SKU", 0), ("기획수량", "기획수량", 0), ("촬샘 입고예정일", "예정일", 0), ("촬샘 업체수령일", "업체수령일", 0),
                ("촬샘 입고완료", "실입고일", 0), ("상품 입고예정일", "예정일", 1), ("상품 실입고일", "실입고일", 1),
-               ("예약여부", "예발여부", 0), ("가안 담당", "가안담당", 0), ("발매 이슈", "발매이슈", 0))
+               ("예약여부", "예발여부", 0), ("가안 담당", "가안담당", 0), ("발매 이슈", "발매이슈", 0),
+               ("컬러추가", "컬러추가", 0), ("조회키", None, 0))
+# 조회키 = 품번-컬러, 단 RAW 가 그 품번에 고른 시즌의 줄만 — [2026년] 이 K(품번&컬러)로 먼저 찾을 때 캐리오버(26FW·27SS 동시) 시즌이 섞이지 않게
 
 
-def build_detail_rows(grids: dict) -> tuple[list[list[str]], dict]:
+def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[list[str]], dict]:
     """발매1 을 접지 않고 품번×컬러 줄 그대로(27SS) — 26FW 는 원래 품번 줄이라 컬러 칸이 빈다. 발매일·품번·컬러 순 정렬."""
     gm = gender_map(grids)
     rows, info = [], {}
@@ -193,6 +196,7 @@ def build_detail_rows(grids: dict) -> tuple[list[list[str]], dict]:
             row[0], row[7] = season, gender_of(sty, gm)
             dd = work_req.norm_date(row[1])                # 발매1 요일 칸은 내보내기에서 '미정'으로 온다 — 발매일로 계산
             row[2] = "월화수목금토일"[dd.weekday()] if dd else ""
+            row[21] = row[5] if row[5] and (season_of or {}).get(sty, season) == season else ""
             row[17] = VALUE_FIX["예약여부"].get(row[17], row[17])
             rows.append(row)
     d = work_req.norm_date
@@ -213,9 +217,12 @@ def sync_detail(sheets, sheet_id: str, rows: list[list[str]], apply: bool) -> di
         return st
     meta = sheets.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId,gridProperties)").execute()
     p = next(x["properties"] for x in meta["sheets"] if x["properties"]["title"] == DETAIL_TAB)
-    if p["gridProperties"]["rowCount"] < len(body) + 200:
+    gp = p["gridProperties"]
+    if gp["rowCount"] < len(body) + 200 or gp.get("columnCount", 0) < len(hdr):     # 열이 늘면(컬러추가·조회키) 격자도 넓힌다
         sheets.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": [{"updateSheetProperties": {
-            "properties": {"sheetId": p["sheetId"], "gridProperties": {"rowCount": len(body) + 200}}, "fields": "gridProperties.rowCount"}}]}).execute()
+            "properties": {"sheetId": p["sheetId"], "gridProperties": {"rowCount": max(gp["rowCount"], len(body) + 200),
+                                                                       "columnCount": max(gp.get("columnCount", 0), len(hdr))}},
+            "fields": "gridProperties(rowCount,columnCount)"}}]}).execute()
     sheets.spreadsheets().values().update(spreadsheetId=sheet_id, range=f"'{DETAIL_TAB}'!A1", valueInputOption="USER_ENTERED",
                                           body={"values": body}).execute()
     if len(cur) > len(body):
@@ -223,7 +230,7 @@ def sync_detail(sheets, sheet_id: str, rows: list[list[str]], apply: bool) -> di
     return st
 
 
-def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None = None) -> tuple[list[list[str]], dict]:
+def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None = None, seasons_out: dict | None = None) -> tuple[list[list[str]], dict]:
     """품번 1줄로 접는다 — [2026년] 탭은 품번(I)으로 XLOOKUP 해 **첫 줄**만 집는다(보호 범위라 수식은 리테일 소관).
 
     2026-12-10 27SS 발매1 이 품번×컬러 줄로 바뀌었다(기획MD 관리, E 품번·F 컬러·G 품번-컬러). 그대로 쓰면 같은 품번이
@@ -259,6 +266,8 @@ def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None
             season = min(up)[1] if up else sorted(seasons)[-1]
         else:
             season = next(iter(seasons))
+        if seasons_out is not None:
+            seasons_out[sty] = season
         rs = chosen[sty] = seasons[season]
         if len(rs) == 1:
             out.append(rs[0])
@@ -453,6 +462,7 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
     ph = sh.spreadsheets().values().get(spreadsheetId=sid, range=f"'{plan_tab}'!A{PLAN_HDR}:AZ{PLAN_HDR}").execute()["values"][0]
     kh = sh.spreadsheets().values().get(spreadsheetId=sid, range=f"'{sku_tab}'!A{SKU_HDR}:AZ{SKU_HDR}").execute()["values"][0]
     prow, pinfo = build_plan_rows(grids, ph)
+    season_of = pinfo.pop("_season_of")
     krow, kinfo = build_sku_rows(grids, kh)
     print(f"[raw] [{name}] 발매1 열 매핑:", json.dumps(pinfo, ensure_ascii=False))
     print(f"[raw] [{name}] 기획시트 매핑 안 된 열:", json.dumps(kinfo, ensure_ascii=False))
@@ -462,7 +472,7 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
         print(f"[raw] [{name}] {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
     titles = {s["properties"]["title"] for s in sh.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties.title").execute()["sheets"]}
     if DETAIL_TAB in titles:
-        drow, dinfo = build_detail_rows(grids)
+        drow, dinfo = build_detail_rows(grids, season_of)
         st = sync_detail(sh, sid, drow, apply)
         print(f"[raw] [{name}] 컬러 상세 못 찾은 열 {json.dumps(dinfo, ensure_ascii=False)} · {'기입' if apply else '드라이런'} "
               + json.dumps(st, ensure_ascii=False))
