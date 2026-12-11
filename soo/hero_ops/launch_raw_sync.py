@@ -143,6 +143,7 @@ GENDER_PREFIX = {"MM": "남성", "MW": "여성", "MK": "키즈"}
 def gender_map(grids: dict) -> dict[str, str]:
     """품번 → 기획시트 '판매 성별'(컬러 줄 다수결). 발매1 '성별구분'은 구분='제품'일 때만 이 열을 끌어온다 — 원천은 기획시트."""
     cnt: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    home: set[str] = set()
     for season in ("26FW", "27SS"):
         g = grids[(season, "기획")]
         hi = _hdr_row(g, ("신품번 + SKU", "DS", "MD", "SC"))
@@ -151,12 +152,18 @@ def gender_map(grids: dict) -> dict[str, str]:
         if gj is None:
             print(f"[raw] {season} 기획시트에 '판매 성별' 라벨 없음 — 품번 앞자리로만 채운다")
             continue
+        tj = next((i for i, x in enumerate(g[hi]) if _n(x) == "팀구분"), None)
         for r in g[hi + 1:]:
             sty = str(r[sk - 1]).strip() if sk - 1 < len(r) else ""
             v = str(r[gj]).strip() if gj < len(r) else ""
             if STYLE_RE.fullmatch(sty) and v in GENDER_OK:
                 cnt[sty][v] += 1
-    return {k: c.most_common(1)[0][0] for k, c in cnt.items()}
+            if STYLE_RE.fullmatch(sty) and tj is not None and tj < len(r) and str(r[tj]).strip() == "홈":
+                home.add(sty)
+    out = {k: c.most_common(1)[0][0] for k, c in cnt.items()}
+    for sty in home - set(out):            # 홈(타월·침구 등)은 판매 성별이 비어 있다 — '공용'(12/11 사용자 확인 전 기본값)
+        out[sty] = "공용"
+    return out
 
 
 def gender_of(sty: str, gm: dict[str, str]) -> str:
@@ -170,13 +177,28 @@ DETAIL_COLS = (("시즌", None, 0), ("발매일", "발매일", 0), ("요일", "�
                ("스타일 SKU", "스타일SKU", 0), ("기획수량", "기획수량", 0), ("촬샘 입고예정일", "예정일", 0), ("촬샘 업체수령일", "업체수령일", 0),
                ("촬샘 입고완료", "실입고일", 0), ("상품 입고예정일", "예정일", 1), ("상품 실입고일", "실입고일", 1),
                ("예약여부", "예발여부", 0), ("가안 담당", "가안담당", 0), ("발매 이슈", "발매이슈", 0),
-               ("컬러추가", "컬러추가", 0), ("조회키", None, 0))
+               ("컬러추가", "컬러추가", 0), ("조회키", None, 0), ("촬샘 상태", None, 0))
 # 조회키 = 품번-컬러, 단 RAW 가 그 품번에 고른 시즌의 줄만 — [2026년] 이 K(품번&컬러)로 먼저 찾을 때 캐리오버(26FW·27SS 동시) 시즌이 섞이지 않게
+
+
+def shoot_state(plan: str, recv: str, done: str, today: _dt.date) -> str:
+    """촬영샘플 한 줄 상태 — 입고 완료(콘텐츠 DK) > 업체 수령(소싱 DI) > 예정일 지남(지연 D+n) > 예정. 일정 없으면 빈칸."""
+    md = lambda x: f"{x.month}/{x.day}"
+    d = work_req.norm_date
+    if str(done).strip():
+        return "입고 완료"
+    if str(recv).strip():
+        return f"업체 수령 {md(d(recv))} (입고 대기)" if d(recv) else "업체 수령 (입고 대기)"
+    p = d(plan)
+    if not p:
+        return ""
+    return f"지연 D+{(today - p).days} (예정 {md(p)})" if p < today else f"예정 {md(p)}"
 
 
 def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[list[str]], dict]:
     """발매1 을 접지 않고 품번×컬러 줄 그대로(27SS) — 26FW 는 원래 품번 줄이라 컬러 칸이 빈다. 발매일·품번·컬러 순 정렬."""
     gm = gender_map(grids)
+    today = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).date()
     rows, info = [], {}
     for season in ("26FW", "27SS"):
         g = grids[(season, "발매1")]
@@ -197,6 +219,7 @@ def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[
             dd = work_req.norm_date(row[1])                # 발매1 요일 칸은 내보내기에서 '미정'으로 온다 — 발매일로 계산
             row[2] = "월화수목금토일"[dd.weekday()] if dd else ""
             row[21] = row[5] if row[5] and (season_of or {}).get(sty, season) == season else ""
+            row[22] = shoot_state(row[12], row[13], row[14], today)
             row[17] = VALUE_FIX["예약여부"].get(row[17], row[17])
             rows.append(row)
     d = work_req.norm_date
@@ -476,6 +499,11 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
         st = sync_detail(sh, sid, drow, apply)
         print(f"[raw] [{name}] 컬러 상세 못 찾은 열 {json.dumps(dinfo, ensure_ascii=False)} · {'기입' if apply else '드라이런'} "
               + json.dumps(st, ensure_ascii=False))
+        if sid == COPY_ID:               # 이관본 [2026년] 요청 줄 생성·빈칸 채우기·발매 완료(launch_copy_auto)
+            from soo.hero_ops import launch_copy_auto
+            now = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) + _dt.timedelta(hours=9)
+            st = launch_copy_auto.run(sh, sid, drow, [c[0] for c in DETAIL_COLS], grids, gender_map(grids), apply, now)
+            print(f"[raw] [{name}] [2026년] 자동화 {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
 
 
 if __name__ == "__main__":
