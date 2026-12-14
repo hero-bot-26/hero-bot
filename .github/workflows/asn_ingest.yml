@@ -148,7 +148,7 @@ jobs:
           GOOGLE_OAUTH_TOKEN:       ${{ secrets.GOOGLE_OAUTH_TOKEN }}
         run: python -m soo.hero_ops.launch_board --apply
 
-      # 입고-발매 대시보드 오프라인 분배 탭 — WMS 출고 M06(중계 spec 'dist', 09:50·14:50 적재). 독립 스텝.
+      # 입고-발매 대시보드 오프라인 분배 탭 — WMS 매장 출고(중계 spec 'dist', 09:50·14:50 적재). 독립 스텝.
       - name: 오프라인 분배 → 앱 시트 _OPS_DIST
         id: dist
         if: ${{ github.event.inputs.dry_run != 'true' }}
