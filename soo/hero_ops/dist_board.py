@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
 """입고-발매 대시보드 · 오프라인 분배 — 무탠 전 상품의 물류센터 → 매장 출고 현황.
 
-원천 (2026-10-22 MCP 실측)
-  WMS 출고 `pbo.moms.ui_gireport_detail` 중 **ORD_TYPE='사내' · STOCK_TRANSFER_CODE='M06'** = 매장 분배.
-  · 매장 = `ETC1`(SAP 보관장소 코드, 3000=홍대 · 3010=강남 …) → `musinsa.order_group.shop.shop_code` → **shop_no**
-    ★shop_code 하나에 무탠 매장과 29CM·트레이딩 매장이 같이 걸린 코드가 12개 있다(3000 = 홍대점 / 이구갤러리 더현대).
-      max(shop_nm) 로 붙이면 홍대 출고가 '이구갤러리'로 둔갑한다 → 무탠 매장 > 셀렉트샵·킥스·아울렛 순으로 고르고
-      29CM·트레이딩은 후보에서 뺀다.
+원천 (2026-12-14 MCP 실측)
+  WMS 출고 `pbo.moms.ui_gireport_detail` 중 **ORD_TYPE='사내' · ORD_NO='TX-…' · ETC1='ST####'** = 매장 분배.
+  · ★2026-10-23 WMS 가 SCM HUB 오더로 바뀌며 옛 형식(STOCK_TRANSFER_CODE='M06' · ETC1=shop_code 4자리 · GDS_CD=품번)이
+    끊겼다. 옛 조건은 45일 창에 남은 잔량만 읽다가 12/8 에 0행이 되어 중계 잡이 죽었다.
+  · 매장 = SCM HUB 공식 매핑 `ocmp.scm_hub.bizest_mapping`(ST 코드 → shop_no). 한 건물에 무탠·메가스토어가 같이 있는
+    용산·성수이로는 사이트 코드로 안 갈린다 → 출고번호 → outbound → storage 의 SHOP_NO_FOR_STORAGE 가 우선.
+    우편번호로 붙이지 말 것(창원점 우편번호가 원천에 남양주로 적혀 있다).
+  · 품번 = `BARCODE`(새 형식은 GDS_CD 가 빈칸, 옛 GDS_CD 와 같은 값). 비면 STL_NO(품번-컬러).
   · ★브랜드명이 센터·시기마다 다르게 적힌다(`musinsastandard`·`musinsastandardwoman`·`무신사 스탠다드 우먼`·
     `무신사스탠다드 지비지에이치` …). 한글명 하나로 거르면 주력 센터(신여주1) 흐름이 통째로 빠져 10/14 이전이
     0 으로 보였다 → 영문 접두·한글 두 표기 모두로 거른다.
-  · STOCK_TRANSFER_CODE 가 빈 대량 행(9월 129만 장)은 센터 간 이동(`CTC…` 오더, ETC2=목적 센터) — 분배가 아니다.
+  · ETC1 이 빈 TX-·CTC 오더(ETC2=목적 센터)는 센터 간 이동 — 분배가 아니다.
   · 품번이 두 형식이다 — 신 `MMJPLAZ02VR036`(품번9+컬러2+사이즈) · 옛 `MWJJK004/MR/S` → 둘 다 `품번-컬러` 로 접는다.
 
 매장 기준 (사용자 지시 2026-10-22 "부문 대시보드 쿼리랑 통일")
@@ -43,29 +45,34 @@ STORE_TAB = "_OPS_STORES"
 DASH_ID = "1fLvLu742PtnkuAzWISWzpUo03slgxrSaL1g_TIQ1RT4"     # [브랜드부문] 2026 부문 대시보드 (자동화)
 DASH_TAB = "오프라인"
 LOOKBACK_DAYS = 45
+STALE_DAYS = 7           # 마지막 출고일이 이보다 오래되면 원천 형식이 또 바뀐 것(10/23 전환을 45일간 몰랐다)
 MIN_ROWS = 5000          # 실측 ~8.7만 행(45일) — 이보다 적으면 부분 결과로 보고 쓰지 않는다
 
 DIST_SQL = """
-WITH sh AS (
-  SELECT shop_code, shop_no, shop_nm,
-         ROW_NUMBER() OVER (PARTITION BY shop_code ORDER BY
-           CASE WHEN shop_type = 'offline' AND shop_nm LIKE '무신사 스탠다드%' THEN 0
-                WHEN shop_type IN ('offline', 'selectshop', 'kicks', 'outlet') THEN 1 ELSE 9 END, shop_no) AS rn
-  FROM musinsa.order_group.shop
-  WHERE shop_type NOT IN ('29cm', 'trading')
+WITH mp AS (
+  SELECT bizest_mapping_type AS tp, scmhub_code, max(bizest_code) AS shop_no
+  FROM ocmp.scm_hub.bizest_mapping
+  WHERE bizest_mapping_type IN ('SHOP_NO_FOR_SITE', 'SHOP_NO_FOR_STORAGE')
+  GROUP BY bizest_mapping_type, scmhub_code
+),
+ob AS (
+  SELECT o.transaction_id, max(st.storage_no) AS storage_no
+  FROM ocmp.scm_hub.outbound o JOIN ocmp.scm_hub.storage st ON st._id = o.fk_destination_storage_id
+  GROUP BY o.transaction_id
 ),
 gi AS (
-  SELECT CASE WHEN GDS_CD LIKE '%/%' THEN concat(split(GDS_CD, '/')[0], '-', split(GDS_CD, '/')[1])
-              ELSE concat(substr(GDS_CD, 1, 9), '-', substr(GDS_CD, 10, 2)) END AS sku,
-         ETC1 AS shop_code, ORD_STATUS, ORD_QTY, ACT_QTY, ACT_DATE, PLN_DATE
+  SELECT CASE WHEN coalesce(BARCODE, '') = '' THEN STL_NO
+              WHEN BARCODE LIKE '%/%' THEN concat(split(BARCODE, '/')[0], '-', split(BARCODE, '/')[1])
+              ELSE concat(substr(BARCODE, 1, 9), '-', substr(BARCODE, 10, 2)) END AS sku,
+         ORD_NO, ETC1 AS shop_code, ORD_STATUS, ORD_QTY, ACT_QTY, ACT_DATE, PLN_DATE
   FROM pbo.moms.ui_gireport_detail
   WHERE PLN_DATE >= date_format(date_sub(current_date(), 45), 'yyyyMMdd')
-    AND ORD_TYPE = '사내' AND STOCK_TRANSFER_CODE = 'M06'
+    AND ORD_TYPE = '사내' AND ORD_NO LIKE 'TX-%' AND ETC1 LIKE 'ST%'
     AND (lower(BRD_NM) LIKE 'musinsastandard%' OR BRD_NM LIKE '무신사 스탠다드%' OR BRD_NM LIKE '무신사스탠다드%')
     AND ORD_STATUS NOT IN ('출고취소')
 )
 SELECT gi.sku,
-       CAST(s.shop_no AS STRING) AS shop_no,
+       coalesce(ms.shop_no, mt.shop_no) AS shop_no,
        gi.shop_code,
        max(s.shop_nm) AS shop_nm,
        CAST(sum(CASE WHEN gi.ACT_QTY > 0 THEN gi.ACT_QTY ELSE 0 END) AS BIGINT) AS done_qty,
@@ -74,8 +81,12 @@ SELECT gi.sku,
        min(CASE WHEN gi.ACT_QTY > 0 THEN gi.ACT_DATE END) AS first_dt,
        max(CASE WHEN gi.ACT_QTY > 0 THEN gi.ACT_DATE END) AS last_dt,
        min(CASE WHEN gi.ORD_STATUS IN ('출고대기', '미출고', '가송장', '부분출고') THEN gi.PLN_DATE END) AS pend_pln
-FROM gi LEFT JOIN sh s ON s.shop_code = gi.shop_code AND s.rn = 1
-GROUP BY gi.sku, s.shop_no, gi.shop_code
+FROM gi
+LEFT JOIN ob ON ob.transaction_id = gi.ORD_NO
+LEFT JOIN mp ms ON ms.tp = 'SHOP_NO_FOR_STORAGE' AND ms.scmhub_code = ob.storage_no
+LEFT JOIN mp mt ON mt.tp = 'SHOP_NO_FOR_SITE' AND mt.scmhub_code = gi.shop_code
+LEFT JOIN musinsa.order_group.shop s ON CAST(s.shop_no AS STRING) = coalesce(ms.shop_no, mt.shop_no)
+GROUP BY gi.sku, coalesce(ms.shop_no, mt.shop_no), gi.shop_code
 """
 
 HEADER = ["sku", "style", "color", "name", "team", "n_shops", "n_list", "done_qty", "pend_qty",
@@ -104,6 +115,11 @@ def fetch(sheets, log=print) -> list[list]:
         dbx_relay._cfg["sheets"] = None
     if len(rows) < MIN_ROWS:
         raise RuntimeError(f"분배 {len(rows)}행 < {MIN_ROWS} — 부분 결과 의심")
+    last = max((str(r[7]) for r in rows if r[7]), default="")
+    floor = (_kst_now() - _dt.timedelta(days=STALE_DAYS)).strftime("%Y%m%d")
+    if last < floor:
+        raise RuntimeError(f"마지막 매장 출고일 {last or '없음'} < {floor} — WMS 출고 형식이 바뀌었는지 볼 것(DIST_SQL 조건)")
+    log(f"[dist] 마지막 매장 출고일 {last}")
     return rows
 
 
@@ -210,7 +226,7 @@ def main() -> None:
     if off:   # 목록에 없는데 많이 받는 곳 = 새 매장일 가능성 — 부문 대시보드 탭에 추가할 후보
         print("[dist] ⚠ 목록 밖인데 1,000장 이상 받은 곳: " + " · ".join(f"{s[1]}({s[0]}) {s[3]:,}" for s in off))
     if a.apply:
-        label = (f"오프라인 분배 · WMS 출고 M06(물류센터→매장) · 최근 {LOOKBACK_DAYS}일 · 매장 기준=부문 대시보드 '오프라인' 탭"
+        label = (f"오프라인 분배 · WMS 출고(물류센터→매장) · 최근 {LOOKBACK_DAYS}일 · 매장 기준=부문 대시보드 '오프라인' 탭"
                  f" · 생성 {now:%Y-%m-%d %H:%M} KST")
         _write(sheets, TAB, HEADER, grid, label)
         _write(sheets, STORE_TAB, STORE_HEADER, sgrid, label)
