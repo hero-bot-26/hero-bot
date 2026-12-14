@@ -569,11 +569,15 @@ RELAY_IDLE_FROM, RELAY_IDLE_UNTIL = 21, 8
 #   build_pumbon2hero 는 입고 보드·발매·앱 생성기도 쓰므로 고치지 않는다(26FW 15종 전용 유지).
 #   겹치는 품번은 26FW 라벨이 이긴다. 열은 4행 머리말 라벨로 찾는다([[CLAUDE 1-1]]).
 MAP_27SS_SID = "1bYdK3XU9TxLxmoVwBuAz4JnH7uoGEeIB2ngC36nqDTs"
-MIN_27SS_HERO = 80           # 이보다 적으면 부분 읽기·열 밀림으로 보고 직전 목록을 유지한다(11/23 실측 120)
+MIN_27SS_HERO = 50           # 이보다 적으면 부분 읽기·열 밀림으로 보고 직전 목록을 유지한다
+#   ★2026-12-14: 상품팀이 HERO 일부를 '핵심상품'으로 재분류(120→71)하고 '여성 HERO' 라벨을 새로 달자
+#   옛 문턱 80 에 걸려 목록이 열흘 넘게 굳었다. 라벨은 is_hero_mark(HERO 포함 전부)로 읽고(실측 99),
+#   직전 목록으로 버티는 상태는 ops_watch.check_asn_scope 가 하루 1회 알린다.
 
 
 def load_27ss_heroes(sheets) -> dict[str, str]:
-    """{품번: '27SS 시리즈'} — D열 HERO · 유지 행. 시리즈(C열)가 빈 STY 는 '27SS HERO'."""
+    """{품번: '27SS 시리즈'} — D열에 HERO 가 든 값(여성 HERO 포함) · 유지 행. 시리즈(C열)가 빈 STY 는 '27SS HERO'."""
+    from soo.hero_ops.sched_27ss import is_hero_mark
     v = sheets.spreadsheets().values().get(spreadsheetId=MAP_27SS_SID, range="'STY'!A4:AZ",
                                            valueRenderOption="FORMATTED_VALUE").execute().get("values", [])
     hdr = [str(h).replace(chr(10), "").strip() for h in (v[0] if v else [])]
@@ -586,7 +590,7 @@ def load_27ss_heroes(sheets) -> dict[str, str]:
     out = {}
     for r in v[1:]:
         st = g(r, "신품번")
-        if g(r, "HERO/핵심상품") == "HERO" and g(r, "유지/미운영") == "유지" and re.fullmatch(r"[A-Z0-9]{9}", st):
+        if is_hero_mark(g(r, "HERO/핵심상품")) and g(r, "유지/미운영") == "유지" and re.fullmatch(r"[A-Z0-9]{9}", st):
             ser = g(r, "테마/시리즈")
             out[st] = f"27SS {ser}" if ser else "27SS HERO"
     if len(out) < MIN_27SS_HERO:
