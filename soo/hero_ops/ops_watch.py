@@ -468,6 +468,22 @@ def check_asn(sheets, now: dt.datetime, gate: bool) -> list[Finding]:
     return []
 
 
+def check_asn_scope(sheets) -> list[Finding]:
+    """27SS HERO 목록을 못 읽어 ASN 감시 범위가 직전 목록에 굳어 있는지 — 수집은 성공하므로 여기서만 보인다.
+
+    근거: 2026-12 상품팀 재분류로 문턱에 걸려 열흘 넘게 굳었고, 새 HERO 37품번의 입하 통보가 빠졌다.
+    """
+    from soo.hero_ops import asn_ingest
+    try:
+        n = len(asn_ingest.load_27ss_heroes(sheets))
+    except Exception as e:
+        return [Finding("ASN_SCOPE_FROZEN", "입하통보",
+                        "27SS HERO 목록을 못 읽어 ASN 감시 범위가 직전 목록에 머문다 — 새 HERO 의 입하 알림이 빠진다. "
+                        f"상품MAP `STY` 탭 D열 라벨·머리말이 바뀌었는지 볼 것. {type(e).__name__}: {e}", "경고")]
+    print(f"    27SS HERO {n}품번")
+    return []
+
+
 # ── ⑤ 앱 배포(app.html) ──────────────────────────────────────────────────────
 def check_asn_gap(sheets, now: dt.datetime, gate: bool) -> list[Finding]:
     """ERP 원본엔 있는데 ASN 사본(수집기 원천)에 빠진 **히어로** ASN — 그 건은 화면·담당자 알림 둘 다 안 나간다.
@@ -790,6 +806,7 @@ def run(dry_run: bool = False, force: bool = False, gate: bool = True) -> int:
             ("부문 대시보드", lambda: check_dept_dashboard(sheets, now, gate)),
             ("부문 대시보드 러너", lambda: check_dept_runners(sheets, now, gate)),
             ("입하 통보(ASN)", lambda: check_asn(sheets, now, gate)),
+            ("ASN 감시 범위", lambda: check_asn_scope(sheets)),
             ("ASN 사본 누락", lambda: check_asn_gap(sheets, now, gate)),
             ("Mutan 리포트", lambda: check_mutan_report(sheets, now, gate)),
         ]
