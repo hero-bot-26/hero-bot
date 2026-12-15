@@ -29,7 +29,10 @@ from soo.hero_ops import source_registry, work_req
 HERO = Path(__file__).resolve().parents[2]
 SHEET_ID = "1HLvSXgB-wqjl8QIyZf9tDEp__q9HIQTlEtO6fHj7LSI"      # 발매 예정 리스트(원본, 리테일 상품운영)
 COPY_ID = "1rRBEXqD26VXeNciGL0Hz-5c3Y9ImEyFn-GiF1Lg8veI"       # 콘텐츠팀 이관본(12/11 사본) — 탭 ID 는 사본도 같다
-TARGETS = ((SHEET_ID, "원본"), (COPY_ID, "이관본"))
+# ★12/15 원본 쓰기 중단(사용자 지시 "그 시트 자체에 자동화를 끊자, 나중에 재개") — 리테일(정유나님) 문의:
+#   '작업용_26f/w ver.' 예약여부가 계속 지워진다. 매시 동기화가 라벨 열 전체를 발매1 로 덮어 손입력이 사라지는 구조.
+#   재개하려면 원본을 다시 넣되, 손입력 열(예약여부 등)은 덮지 않게 고친 뒤에.
+TARGETS = ((COPY_ID, "이관본"),)
 PLAN_TAB = (1485253575, "작업용_26f/w ver.")                    # (sheetId, 이름) — 이름이 바뀌어도 ID 로 찾는다
 SKU_TAB = (1995254022, "작업용_26f/w ver.(2)")
 DETAIL_TAB = "컬러 상세"           # 이관본에만 있는 탭 — 있으면 품번×컬러 줄을 그대로 쓴다(없으면 건너뜀)
