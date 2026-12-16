@@ -33,9 +33,9 @@ COPY_ID = "1rRBEXqD26VXeNciGL0Hz-5c3Y9ImEyFn-GiF1Lg8veI"       # 콘텐츠팀 �
 #   '작업용_26f/w ver.' 예약여부가 계속 지워진다. 매시 동기화가 라벨 열 전체를 발매1 로 덮어 손입력이 사라지는 구조.
 #   재개하려면 원본을 다시 넣되, 손입력 열(예약여부 등)은 덮지 않게 고친 뒤에.
 TARGETS = ((COPY_ID, "이관본"),)
-PLAN_TAB = (1485253575, "작업용_26f/w ver.")                    # (sheetId, 이름) — 이름이 바뀌어도 ID 로 찾는다
-SKU_TAB = (1995254022, "작업용_26f/w ver.(2)")
-DETAIL_TAB = "컬러 상세"           # 이관본에만 있는 탭 — 있으면 품번×컬러 줄을 그대로 쓴다(없으면 건너뜀)
+PLAN_TAB = (1485253575, "[자동] 발매1_품번별")      # (sheetId, 이름) — ID 로 찾는다. 12/16 이관본 개명(구 '작업용_26f/w ver.')
+SKU_TAB = (1995254022, "[자동] 기획시트_컬러별")   # 구 '작업용_26f/w ver.(2)'
+DETAIL_TAB = (507381627, "[자동] 발매1_컬러별")   # 이관본에만 있는 탭(구 '컬러 상세') — ID 로 찾는다(12/16 탭 개명). 원본엔 없어 건너뜀
 # 세부 라벨 6행(묶음 5행) · 7행부터 데이터. (12/11 까지 8행으로 잡아 7행 MMFCTAD50 낡은 줄이 남아 [2026년] 첫 매치가 됐다)
 PLAN_HDR, PLAN_DATA = 6, 7
 SKU_HDR, SKU_DATA = 5, 6
@@ -231,28 +231,29 @@ def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[
 
 
 def sync_detail(sheets, sheet_id: str, rows: list[list[str]], apply: bool) -> dict:
-    """'컬러 상세' 탭 전체 재작성(사람이 쓰지 않는 계산 탭) — 덮어쓴 뒤 꼬리만 지운다. 바뀐 게 없으면 쓰지 않는다."""
+    """컬러별 탭(구 '컬러 상세') 전체 재작성(사람이 쓰지 않는 계산 탭) — 덮어쓴 뒤 꼬리만 지운다. 바뀐 게 없으면 쓰지 않는다."""
+    tab = _tab_name(sheets, DETAIL_TAB, sheet_id)
     hdr = [c[0] for c in DETAIL_COLS]
     width = _col(len(hdr))
-    cur = sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=f"'{DETAIL_TAB}'!A1:{width}").execute().get("values", [])
+    cur = sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=f"'{tab}'!A1:{width}").execute().get("values", [])
     body = [hdr] + rows
     norm = lambda t: [[_n(x) for x in (r + [""] * len(hdr))[:len(hdr)]] for r in t]
     same = len(cur) == len(body) and all(all(_same(a, b) for a, b in zip(x, y)) for x, y in zip(norm(cur), norm(body)))
-    st = {"tab": DETAIL_TAB, "기존 행": max(len(cur) - 1, 0), "새 행": len(rows), "변화": not same}
+    st = {"tab": tab, "기존 행": max(len(cur) - 1, 0), "새 행": len(rows), "변화": not same}
     if not apply or same:
         return st
     meta = sheets.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId,gridProperties)").execute()
-    p = next(x["properties"] for x in meta["sheets"] if x["properties"]["title"] == DETAIL_TAB)
+    p = next(x["properties"] for x in meta["sheets"] if x["properties"]["sheetId"] == DETAIL_TAB[0])
     gp = p["gridProperties"]
     if gp["rowCount"] < len(body) + 200 or gp.get("columnCount", 0) < len(hdr):     # 열이 늘면(컬러추가·조회키) 격자도 넓힌다
         sheets.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": [{"updateSheetProperties": {
             "properties": {"sheetId": p["sheetId"], "gridProperties": {"rowCount": max(gp["rowCount"], len(body) + 200),
                                                                        "columnCount": max(gp.get("columnCount", 0), len(hdr))}},
             "fields": "gridProperties(rowCount,columnCount)"}}]}).execute()
-    sheets.spreadsheets().values().update(spreadsheetId=sheet_id, range=f"'{DETAIL_TAB}'!A1", valueInputOption="USER_ENTERED",
+    sheets.spreadsheets().values().update(spreadsheetId=sheet_id, range=f"'{tab}'!A1", valueInputOption="USER_ENTERED",
                                           body={"values": body}).execute()
     if len(cur) > len(body):
-        sheets.spreadsheets().values().clear(spreadsheetId=sheet_id, range=f"'{DETAIL_TAB}'!A{len(body) + 1}:{width}{len(cur) + 5}", body={}).execute()
+        sheets.spreadsheets().values().clear(spreadsheetId=sheet_id, range=f"'{tab}'!A{len(body) + 1}:{width}{len(cur) + 5}", body={}).execute()
     return st
 
 
@@ -496,8 +497,10 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
                                          (sku_tab, SKU_HDR, SKU_DATA, krow, "신품번 + SKU", "sku")):
         st = sync_tab(sh, sid, tab, hr, dr_, rows, key, apply, tag)
         print(f"[raw] [{name}] {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
-    titles = {s["properties"]["title"] for s in sh.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties.title").execute()["sheets"]}
-    if DETAIL_TAB in titles:
+    ids = {s["properties"]["sheetId"] for s in sh.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties.sheetId").execute()["sheets"]}
+    if sid == COPY_ID and DETAIL_TAB[0] not in ids:      # 이관본엔 반드시 있다 — 조용히 건너뛰지 않는다
+        raise RuntimeError(f"이관본 컬러별 탭 {DETAIL_TAB} 없음 — 삭제됐나?")
+    if DETAIL_TAB[0] in ids:
         drow, dinfo = build_detail_rows(grids, season_of)
         st = sync_detail(sh, sid, drow, apply)
         print(f"[raw] [{name}] 컬러 상세 못 찾은 열 {json.dumps(dinfo, ensure_ascii=False)} · {'기입' if apply else '드라이런'} "
