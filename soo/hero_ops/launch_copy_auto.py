@@ -2,6 +2,7 @@
 
 배경(사용자 2026-12-11): 이관본은 콘텐츠가 소유하고, 리테일은 'O/X 확인'만 친다("어 이거 내일 발매되네 / 아냐 이건 안 돼").
   ① 발매 요청 줄 자동 생성 — 작업의뢰 발매1(27SS 품번×컬러)에 있는데 [2026년] 에 없는 품번&컬러를 발매 D-28 안에 들어오면 추가.
+     ★하루 한 번 — KST 11시 이후 첫 실행에서만(사용자 2026-12-23). 11시 실행이 빠지면 다음 매시 실행이 대신한다. 나머지(②③)는 매시.
      B 요청 일자 = 발매1 발매일 · I 품번 · K 품번&컬러 · H 제품 구분 · AG 작성시간 · '생성 경로' = 자동(발매1).
      C 요청 시간(11:00/17:00)은 콘텐츠가 고른다(빈칸 → '필수 정보 점검'에 잡힌다).
   ② 빈칸 채우기 — H 제품 구분(성별·팀 구분에서) · M 고위험 소재(상품명·혼용률에서 다운/캐시미어로 **확인될 때만**, '해당없음'은 안 넣는다).
@@ -20,6 +21,8 @@ from soo.hero_ops import work_req
 TAB = "2026년"
 HDR_ROW, DATA_ROW = 4, 5
 CREATE_DAYS = 28                  # 발매일이 내일 ~ +28일이면 요청 줄을 만든다(리스트 실측 범위 11/09~12/30 ≈ 3~4주 앞)
+CREATE_HOUR = 11                  # 요청 줄 생성 시각(KST) — 마지막 생성일은 시트 developerMetadata 에 남긴다
+CREATE_KEY = "launch_create_last"
 CREATE_MAX = 400                  # 한 번에 이보다 많으면 이상 — 쓰지 않는다
 APP_SHEET_ID = "1_tZDl-heZyWT4VQYIAT3ZHFeMoQlK2FSOpEMyZjqvm0"
 LAUNCH_TAB = "_OPS_LAUNCH"
@@ -89,6 +92,28 @@ def _launch_states(sheets) -> dict[str, str]:
     return {r[si]: r[ti] for r in v[hi + 1:] if len(r) > ti}
 
 
+def create_due(now: _dt.datetime, last: str) -> bool:
+    """오늘 요청 줄을 만들 차례인가 — 11시(KST) 이후이고 오늘 아직 안 만들었을 때만."""
+    return now.hour >= CREATE_HOUR and last != now.date().isoformat()
+
+
+def _create_mark(sheets, sid: str) -> dict | None:
+    r = sheets.spreadsheets().developerMetadata().search(spreadsheetId=sid, body={"dataFilters": [
+        {"developerMetadataLookup": {"metadataKey": CREATE_KEY}}]}).execute()
+    m = r.get("matchedDeveloperMetadata", [])
+    return m[0]["developerMetadata"] if m else None
+
+
+def _save_mark(sheets, sid: str, mark: dict | None, day: str) -> None:
+    if mark:
+        req = {"updateDeveloperMetadata": {"dataFilters": [{"developerMetadataLookup": {"metadataId": mark["metadataId"]}}],
+                                           "developerMetadata": {"metadataValue": day}, "fields": "metadataValue"}}
+    else:
+        req = {"createDeveloperMetadata": {"developerMetadata": {"metadataKey": CREATE_KEY, "metadataValue": day,
+                                                                 "location": {"spreadsheet": True}, "visibility": "DOCUMENT"}}}
+    sheets.spreadsheets().batchUpdate(spreadsheetId=sid, body={"requests": [req]}).execute()
+
+
 def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids: dict, gender_map: dict,
         apply: bool, now: _dt.datetime) -> dict:
     today = now.date()
@@ -137,9 +162,16 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
             continue
         cand[k] = (ld, sty, h_of(d[D["성별"]], d[D["구분"]]))
     st["생성 대상"] = len(cand)
+    mark = _create_mark(sheets, sid)
+    last_day = (mark or {}).get("metadataValue", "")
+    due = create_due(now, last_day)
+    if not due:
+        st["생성 대기"] = f"하루 한 번 {CREATE_HOUR}시(KST) · 마지막 생성 {last_day or '없음'}"
+        cand = {}
     if len(cand) > CREATE_MAX:
         st["생성 보류"] = f"{len(cand)}줄 > {CREATE_MAX} — 이상으로 보고 만들지 않는다"
         cand = {}
+        due = False                             # 못 만들었으니 오늘 생성한 것으로 치지 않는다
     free = [i for i in range(last_used + 1, len(grid)) if not any(str(grid[i][j]).strip() for j in (cB, cC, cH, cI, cK))]
     if len(free) < len(cand):
         raise RuntimeError(f"[2026년] 빈 줄 {len(free)} < 만들 줄 {len(cand)} — 그리드를 늘려야 한다")
@@ -185,4 +217,6 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
         for s in range(0, len(upd), 500):
             sheets.spreadsheets().values().batchUpdate(spreadsheetId=sid, body={"valueInputOption": "USER_ENTERED",
                                                                                 "data": upd[s:s + 500]}).execute()
+    if apply and due:                           # 쓰기가 끝난 뒤에만 표시 — 중간에 끊기면 다음 실행이 다시 만든다(있는 키는 건너뜀)
+        _save_mark(sheets, sid, mark, today.isoformat())
     return dict(st)
