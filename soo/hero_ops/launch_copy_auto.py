@@ -284,9 +284,8 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
             continue
         if k in have_k or sty in have_style_only or k in cand:
             continue
-        if "오프라인" in d[D["컬러추가"]]:          # 발매1 '컬러추가' 칸 '오프라인 전용' — 온라인 발매 요청 대상 아님(12/11 후보 24줄)
-            st["제외: 오프라인 전용"] += 1
-            continue
+        if "오프라인" in d[D["컬러추가"]]:          # 오프라인 전용도 올린다(2026-12-29) — 온라인엔 노출만 하고 촬영도 한다. '신규/추가' 칸에 표시됨
+            st["오프라인 전용 포함"] += 1
         if deleted_by_hand(k, plan, prev):
             st["제외: 사람이 지운 줄"] += 1
             continue

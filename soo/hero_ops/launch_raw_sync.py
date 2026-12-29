@@ -198,6 +198,23 @@ def shoot_state(plan: str, recv: str, done: str, today: _dt.date) -> str:
     return f"지연 D+{(today - p).days} (예정 {md(p)})" if p < today else f"예정 {md(p)}"
 
 
+def shoot_map(grids: dict, season: str) -> dict[str, tuple[str, str, str]]:
+    """품번-컬러 → (촬샘 예정일, 업체 수령일, 콘텐츠 입고 완료) — 기획시트 원본.
+    ★발매1 의 같은 칸은 기획시트를 끌어오는 수식이라 어긋난 줄이 있다(2026-12-29 11/26 에 들어온 리커버리 3SKU 가 '지연 D+32').
+      launch_plan.parse_shoot 도 같은 이유로 11/30 부터 기획시트를 읽는다. 열을 못 찾으면 빈 dict → 발매1 값 유지."""
+    g = grids[(season, "기획")]
+    hi = _hdr_row(g, ("신품번 + SKU", "DS", "MD", "SC"))
+    h = [_n(x) for x in g[hi]]
+    key, plan, recv = (next((j for j, x in enumerate(h) if x == _n(lb)), None)
+                       for lb in ("신품번 + SKU", "촬영샘플 입고 예정일", "촬영샘플 업체 수령일"))
+    done = next((j for j in range(recv + 1, min(recv + 5, len(h))) if h[j] == _n("입고 완료")), None) if recv is not None else None
+    if None in (key, plan, recv, done):
+        print(f"::warning::[raw] {season} 기획시트 촬샘 열을 못 찾아 발매1 값을 쓴다 — 키 {key} 예정 {plan} 수령 {recv} 완료 {done}")
+        return {}
+    c = lambda r, j: str(r[j]).strip() if j < len(r) else ""
+    return {c(r, key): (c(r, plan), c(r, recv), c(r, done)) for r in g[hi + 1:] if c(r, key)}
+
+
 def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[list[str]], dict]:
     """발매1 을 접지 않고 품번×컬러 줄 그대로(27SS) — 26FW 는 원래 품번 줄이라 컬러 칸이 빈다. 발매일·품번·컬러 순 정렬."""
     gm = gender_map(grids)
@@ -213,6 +230,7 @@ def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[
         src = [(pos[_n(lb)][nth] if lb and len(pos.get(_n(lb), [])) > nth else None) for _, lb, nth in DETAIL_COLS]
         info[season] = [DETAIL_COLS[k][0] for k, i in enumerate(src) if i is None and DETAIL_COLS[k][1]]
         sj = src[[c[0] for c in DETAIL_COLS].index("품번")]
+        shoot = shoot_map(grids, season)
         for r in g[hi + 1:]:
             sty = str(r[sj]).strip() if sj < len(r) else ""
             if not STYLE_RE.fullmatch(sty):
@@ -222,6 +240,9 @@ def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[
             dd = work_req.norm_date(row[1])                # 발매1 요일 칸은 내보내기에서 '미정'으로 온다 — 발매일로 계산
             row[2] = "월화수목금토일"[dd.weekday()] if dd else ""
             row[21] = row[5] if row[5] and (season_of or {}).get(sty, season) == season else ""
+            if row[5] in shoot:                            # 예정일·수령일은 기획시트가 비면 발매1, 완료는 기획시트만
+                p_, r_, d_ = shoot[row[5]]
+                row[12], row[13], row[14] = p_ or row[12], r_ or row[13], d_
             row[22] = shoot_state(row[12], row[13], row[14], today)
             row[17] = VALUE_FIX["예약여부"].get(row[17], row[17])
             rows.append(row)
