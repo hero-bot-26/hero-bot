@@ -148,7 +148,10 @@ def parse_launch(grid: list[list[str]], season: str) -> list[dict]:
 
 
 def parse_shoot(grid: list[list[str]], season: str) -> dict[str, list[tuple]]:
-    """작업의뢰 '기획시트' → {품번: [(발매일, 촬샘 완료 표시), …]} (SKU 한 줄씩). 완료 표시 = 컨텐츠 '입고 완료', 없으면 소싱 '촬영샘플 업체 수령일'.
+    """작업의뢰 '기획시트' → {품번: [(발매일, 콘텐츠 입고 완료, 업체 수령일), …]} (SKU 한 줄씩). 완료 표시 = 컨텐츠 '입고 완료'.
+
+    ★2026-12-29 소싱 '촬영샘플 업체 수령일'은 완료로 치지 않고 따로 돌려준다(3번째 값). 업체에서 받은 것과 콘텐츠에 전달된 것은 다르다 —
+      수령일만 있던 1/6 발매 24SKU 가 11주 동안 콘텐츠에 안 갔는데 '완료'로 가려졌다.
 
     ★2026-11-30 완료 판정 원천을 발매1 '실 입고일' 에서 여기로 바꿨다. 발매1 그 칸은 수기가 아니라 기획시트를 끌어오는
       수식인데 708행이 엉뚱한 열(SAP 재고, 전부 빈칸)을 가리키고 일부는 수식이 지워져, 들어온 촬샘이 '미입고'로 나갔다
@@ -163,22 +166,29 @@ def parse_shoot(grid: list[list[str]], season: str) -> dict[str, list[tuple]]:
     done = next((j for j in range(recv + 1, min(recv + 5, len(h))) if h[j] == "입고 완료"), None) if recv is not None else None
     if None in (recv, done, launch):
         raise ValueError(f"[{season}] 기획시트 촬샘 열 못 찾음 — 수령일 {recv} · 입고 완료 {done} · 발매일 {launch}")
+    md = next((j for j, x in enumerate(h) if x == "MD"), None)      # PLM 에 담당 MD 가 없는 품번의 폴백
     c = lambda r, j: r[j].strip() if j < len(r) else ""
     out: dict[str, list[tuple]] = collections.defaultdict(list)
     for r in grid[hi + 1:]:
         if c(r, key):
-            out[c(r, key)].append((work_req.norm_date(c(r, launch)), c(r, done) or c(r, recv)))
-    n = sum(bool(d) for v in out.values() for _, d in v)
+            out[c(r, key)].append((work_req.norm_date(c(r, launch)), c(r, done), c(r, recv),
+                                   c(r, md) if md is not None else ""))
+    n = sum(bool(d) for v in out.values() for _, d, *_ in v)
     print(f"[shoot] {season} 기획시트 {len(out):,}품번 · 완료 표시 {n:,}줄 (열 입고완료 {done} · 수령일 {recv} · 발매일 {launch})")
     if not n:
         raise ValueError(f"[{season}] 기획시트 촬샘 완료 표시 0줄 — 열이 밀렸거나 반쯤 읽은 것")
     return out
 
 
-def shoot_done_of(plan: _dt.date | None, skus: list[tuple]) -> str:
+def shoot_use(plan: _dt.date | None, skus: list[tuple]) -> list[tuple]:
+    """그 발매의 컬러 줄 — 발매일이 같은 줄, 없으면(두 탭의 발매일이 다른 품번) 품번 전체."""
+    return [x for x in skus if plan and x[0] == plan] or list(skus)
+
+
+def shoot_done_of(plan: _dt.date | None, skus: list[tuple], recv_ok: bool = False) -> str:
     """그 발매의 컬러가 **전부** 들어왔으면 완료 표시(가장 늦은 날), 아니면 ''. 컬러추가는 발매일이 같은 줄만 —
-    못 맞추면(두 탭의 발매일이 다른 품번) 품번 전체 줄."""
-    use = [d for p, d in skus if plan and p == plan] or [d for _, d in skus]
+    못 맞추면(두 탭의 발매일이 다른 품번) 품번 전체 줄. recv_ok = 업체 수령일도 인정(예정일 기준 알림용)."""
+    use = [x[1] or (x[2] if recv_ok else "") for x in shoot_use(plan, skus)]
     if not use or not all(use):
         return ""
     ds = [x for x in (work_req.norm_date(d) for d in use) if x]
@@ -189,7 +199,17 @@ def apply_shoot(rows: list[dict], skus: dict[str, list[tuple]]) -> None:
     """발매1 행의 shoot_done 을 기획시트 판정으로 바꾼다. 기획시트에 없는 품번만 발매1 값을 남긴다."""
     for p in rows:
         if p["style"] in skus:
-            p["shoot_done"] = shoot_done_of(p["plan"], skus[p["style"]])
+            _set_shoot(p, skus[p["style"]])
+
+
+def _set_shoot(p: dict, skus: list[tuple]) -> None:
+    """shoot_done = 콘텐츠 입고 완료. shoot_recv = 업체 수령까지 인정 — 예정일 기준 알림(D-7·미입고)은 소싱에게 '예정일에 들어왔나'를
+    묻는 것이라 수령일이 있으면 묻지 않는다. 그 뒤 콘텐츠 전달은 '발매임박' 알림이 본다."""
+    p["shoot_done"] = shoot_done_of(p["plan"], skus)
+    p["shoot_recv"] = shoot_done_of(p["plan"], skus, recv_ok=True)
+    p["shoot_skus"] = [(d, r) for _, d, r, *_ in shoot_use(p["plan"], skus)]
+    p["shoot_md"] = next((x[3] for x in skus if len(x) > 3 and x[3]), "")
+
 
 
 def fill_cross(plans: list[dict], skus: dict[str, list[tuple]]) -> int:
@@ -199,7 +219,7 @@ def fill_cross(plans: list[dict], skus: dict[str, list[tuple]]) -> int:
     for p in plans:
         use = [x for x in skus.get(p["style"], ()) if p["plan"] and x[0] == p["plan"]]
         if use and not p["shoot_done"]:
-            p["shoot_done"] = shoot_done_of(p["plan"], use)
+            _set_shoot(p, use)
             n += bool(p["shoot_done"])
     return n
 
@@ -852,6 +872,10 @@ SHOOT_CHANNEL_KINDS = ("변경", "미입고")
 SHOOT_GRACE_DAYS = 1      # 예정일 + 1일부터 미입고
 SHOOT_MISS_MAX_DAYS = 3   # 미입고는 D+3 까지 매일, 최대 3회(사용자 지시 2026-11-18 — 다음날 한 번만 X)
 SHOOT_MISS_MONDAY_DAYS = SHOOT_MISS_MAX_DAYS + 2   # 토·일엔 미입고를 안 보내고, 그 이틀에 걸린 건은 월요일에 한 통으로(사용자 지시 2026-11-23)
+SHOOT_NEAR_KIND = "발매임박"  # ④ 발매 D-21 이내인데 콘텐츠 입고 완료 없음(사용자 지시 2026-12-29)
+SHOOT_NEAR_DAYS = 21
+SHOOT_NEAR_MAX = 120        # 실측 약 24품번(12/29)
+SHOOT_NEAR_LIVE = False      # ★첫 발송은 수영님 DM 만(사용자 지시 2026-12-29) — 담당자 발송은 사용자 OK 후 True
 SHOOT_REMIND_DAYS = 7     # 예정일 D-7 이내 진입 시 사전 독촉(사용자 지시 2026-11-13)
 # ★수신 라우팅·LIVE 스위치는 alert_route(ALERT_LIVE · ROUTES) — 네 알림이 한 스위치를 쓴다(2026-11-17)
 
@@ -874,6 +898,90 @@ def _shoot_owners(p: dict, owners: dict[str, dict]) -> tuple[str, str]:
     return ", ".join(sc), ", ".join(_names(o.get("md")))
 
 
+def _shoot_in(p: dict) -> str:
+    """예정일 기준 알림(D-7·미입고)의 '들어옴' — 콘텐츠 입고 완료 또는 업체 수령."""
+    return p.get("shoot_done") or p.get("shoot_recv") or ""
+
+
+def near_items(plans: list[dict], today: _dt.date) -> dict[tuple, dict]:
+    """발매 D-21 이내(오늘~)인데 콘텐츠 '입고 완료'가 빈 발매 → {(시즌, 품번, 발매일): {name, src, state}}.
+    촬샘 예정일 유무와 무관하다 — 예정일이 빈칸이면 D-7·미입고 알림이 원리상 못 잡는다(2026-12-29 1/6 발매 24SKU)."""
+    out: dict[tuple, dict] = {}
+    for p in plans:
+        d = p.get("plan")
+        if (not d or not 0 <= (d - today).days <= SHOOT_NEAR_DAYS or p["season"] in SHOOT_LEGACY
+                or not p.get("shoot_ok") or p.get("shoot_hold") or p["shoot_done"]):
+            continue
+        sk = p.get("shoot_skus") or []
+        miss = [r for done, r in sk if not done]
+        ds = sorted(x for x in (work_req.norm_date(r) for r in miss) if x)
+        cnt = f"{len(miss)}/{len(sk)}컬러 입고 표시 없음" if sk else "기획시트에 줄 없음"
+        st = (f"업체 수령 {ds[-1].month}/{ds[-1].day}, 콘텐츠 전달 확인 필요" if ds and len(ds) == len(miss)
+              else f"일부만 업체 수령({len(ds)}/{len(miss)})" if ds
+              else f"예정 {p['shoot_plan'].month}/{p['shoot_plan'].day}" if p.get("shoot_plan") else "예정일도 빈칸")
+        out.setdefault((p["season"], p["style"], d.isoformat()),
+                       {"name": p["name"], "src": p.get("sourcing", ""), "md": p.get("shoot_md", ""), "state": f"{cnt} · {st}"})
+    return out
+
+
+def format_near(rows: list[list], today: _dt.date, test: bool = False) -> str:
+    """발매일별로 묶어 한 통. 상태(G열)는 감지 때 글자."""
+    by: dict[str, list[list]] = collections.defaultdict(list)
+    for r in rows:
+        by[r[5]].append(r)
+    body, n = [], 0
+    for d in sorted(by):
+        if n >= 40:
+            break
+        x = _dt.date.fromisoformat(d)
+        body.append(f"*{x.month}/{x.day} 발매 (D-{(x - today).days})*")
+        for r in sorted(by[d], key=lambda r: r[2]):
+            if n >= 40:
+                break
+            n += 1
+            who = " · ".join(y for y in (f"소싱 {r[7]}" if r[7] else "", f"MD {r[9]}" if len(r) > 9 and r[9] else "") if y)
+            body.append(f":small_orange_diamond: {r[2]} {r[3][:30]} — {r[6]}" + (f" ({who})" if who else ""))
+    more = f"\n… 외 {len(rows) - n}건" if len(rows) > n else ""
+    return (("[시험] " if test else "") + ":rotating_light: 발매가 3주 안으로 다가왔는데 촬샘이 콘텐츠에 입고됐다는 표시가 없어요\n"
+            + "\n".join(body) + more
+            + "\n:point_right: 아직 전달 전이면 콘텐츠마케팅에 전달해 주시고, 일정이 어려우면 발매일을 미리 조율해 주세요."
+            + "\n:point_right: 이미 전달됐으면 작업의뢰 '기획시트' 촬영샘플 '입고 완료' 칸에 날짜를 적어 주세요."
+            + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
+
+
+def _notify_near(sheets, now: _dt.datetime, rows: list[list], col: str, near: dict[tuple, dict]) -> None:
+    """'발매임박' 발송. SHOOT_NEAR_LIVE=False 면 수영님 DM 한 통만, 원장 'TEST …'. LIVE 로 바꾸면 아직 미입고인 TEST 건도 담당자에게 나간다."""
+    def due(r):
+        n = (r[8] if len(r) > 8 else "").strip()
+        return (not n or (SHOOT_NEAR_LIVE and n.startswith("TEST"))) and (r[1], r[2], r[5]) in near
+
+    todo = [(i, list(r) + [""] * (len(SHOOT_HEADER) - len(r))) for i, r in enumerate(rows)
+            if len(r) >= 6 and r[4] == SHOOT_NEAR_KIND and due(r)]
+    if not todo:
+        return
+    for _, r in todo:
+        r[6] = near[(r[1], r[2], r[5])]["state"]      # 보내는 시점의 상태로
+    fmt = lambda rs, who=None: format_near(rs, now.date(), test=not SHOOT_NEAR_LIVE)
+    if SHOOT_NEAR_LIVE:
+        router = _router(sheets)
+        for _, r in todo:                             # PLM 에 MD 가 없으면 기획시트 MD(원장 J열)로 보낸다
+            o = router.owners.setdefault(r[2], {})
+            if not o.get("md"):
+                o["md"] = r[9]
+        ok = alert_route.deliver(todo, "shoot_near", _ctx_of, router, fmt,
+                                 lambda m, lb, t: send_changes(m, label=lb, targets=t), "촬샘 발매임박 알림")
+    else:
+        ok = {i for i, _ in todo} if send_changes(fmt([r for _, r in todo]), label="촬샘 발매임박 알림[TEST]",
+                                                  targets=alert_route.STRATEGY_DM) else set()
+    if not ok:
+        print(f"[shoot] 촬샘 발매임박 알림 미발송 {len(todo)}건 — 원장에 '보냄' 표시 안 함")
+        return
+    tag = ("LIVE " if SHOOT_NEAR_LIVE else "TEST ") + now.strftime("%Y-%m-%d %H:%M")
+    sheets.spreadsheets().values().batchUpdate(spreadsheetId=APP_SHEET_ID, body={"valueInputOption": "RAW", "data": [
+        {"range": f"'{SHOOT_TAB}'!{col}{i + 2}", "values": [[tag]]} for i in sorted(ok)]}).execute()
+    print(f"[shoot] 촬샘 발매임박 알림 {len(ok)}/{len(todo)}건 발송({tag.split()[0]})")
+
+
 def shoot_events(plans: list[dict], snap_rows: list[list] | None, ledger: list[list] | None,
                  now: _dt.datetime, owners: dict[str, dict] | None = None) -> tuple[list[list], list[list], dict]:
     """(새 원장 행, 새 스냅샷 행, 통계). 원장 행 notified 칸: '' = 보낼 것 · '기준선' = 첫 실행 밀린 건."""
@@ -886,7 +994,7 @@ def shoot_events(plans: list[dict], snap_rows: list[list] | None, ledger: list[l
         if p["shoot_plan"]:
             e["dates"].add(p["shoot_plan"].isoformat())
         e["src"] = e["src"] or p["sourcing"]
-        e["done"] += bool(p["shoot_done"])
+        e["done"] += bool(_shoot_in(p))
     events: list[list] = []
     st = {"styles": len(cur), "done_now": sum(v["done"] for v in cur.values())}
     # ① 예정일 변경
@@ -923,7 +1031,7 @@ def shoot_events(plans: list[dict], snap_rows: list[list] | None, ledger: list[l
         for p in ([] if today.weekday() >= 5 else plans):
             sp = p.get("shoot_plan")
             late = (today - sp).days if sp else -1
-            if not p.get("shoot_ok") or not sp or p["shoot_done"] or p.get("shoot_hold") or late < SHOOT_GRACE_DAYS:
+            if not p.get("shoot_ok") or not sp or _shoot_in(p) or p.get("shoot_hold") or late < SHOOT_GRACE_DAYS:
                 continue
             k = (p["season"], p["style"], sp.isoformat())
             days = seen.get(k, set())
@@ -936,13 +1044,24 @@ def shoot_events(plans: list[dict], snap_rows: list[list] | None, ledger: list[l
         pre = {}
         for p in plans:
             sp = p.get("shoot_plan")
-            if not p.get("shoot_ok") or not sp or p["shoot_done"] or p.get("shoot_hold") or not 0 <= (sp - today).days <= SHOOT_REMIND_DAYS:
+            if not p.get("shoot_ok") or not sp or _shoot_in(p) or p.get("shoot_hold") or not 0 <= (sp - today).days <= SHOOT_REMIND_DAYS:
                 continue
             k = (p["season"], p["style"], sp.isoformat())
             if k not in seen_r and k not in pre:
                 sc, md = _shoot_owners(p, owners or {})
                 pre[k] = [stamp, *k[:2], p["name"], "사전", k[2], "", sc, "", md]
         events += sorted(pre.values(), key=lambda r: (r[5], r[2]))
+    # ④ 발매임박 — 발매일 기준(예정일이 빈칸이어도 잡는다). (시즌, 품번, 발매일)마다 한 번, 주말엔 만들지 않는다
+    if today.weekday() < 5:
+        seen_n = {(r[1], r[2], r[5]) for r in (ledger or []) if len(r) > 5 and r[4] == SHOOT_NEAR_KIND}
+        items = near_items(plans, today)
+        if len(items) > SHOOT_NEAR_MAX:     # 완료 칸이 통째로 비면(반쯤 읽기) 무더기 오알림
+            print(f"::warning::[shoot] 발매임박 {len(items)}건 > {SHOOT_NEAR_MAX} — 반쯤 읽은 것으로 보고 건너뜀")
+            items = {}
+        for k, v in sorted(items.items(), key=lambda x: (x[0][2], x[0][1])):
+            if k not in seen_n:
+                sc, md = _shoot_owners({"style": k[1], "sourcing": v["src"]}, owners or {})
+                events.append([stamp, k[0], k[1], v["name"], SHOOT_NEAR_KIND, k[2], v["state"], sc, "", md or v["md"]])
     snap = [[k, v["name"], ",".join(sorted(v["dates"])), v["done"]] for k, v in sorted(cur.items())]
     return events, snap, st
 
@@ -989,6 +1108,9 @@ def track_shoot(sheets, plans: list[dict], now: _dt.datetime, apply: bool) -> li
     for r in events[:10]:
         print("   ", r[1], r[2], r[3][:20], r[4], r[5], "→" if r[6] else "", r[6], r[7], r[8])
     if not apply:
+        near = [r for r in events if r[4] == SHOOT_NEAR_KIND]
+        if near:
+            print("--- 미리보기(발매임박) ---\n" + format_near(near, now.date(), test=True))
         for kind in ("변경", "미입고", "사전"):
             todo = [r for r in events if r[4] == kind and not r[8]]
             if todo:
@@ -1014,8 +1136,8 @@ def track_shoot(sheets, plans: list[dict], now: _dt.datetime, apply: bool) -> li
                                           body={"values": [["key", "name", "dates", "done"]] + snap}).execute()
     if 8 <= now.hour < 20:
         open_keys = {(p["season"], p["style"], p["shoot_plan"].isoformat()) for p in plans
-                     if p.get("shoot_ok") and p.get("shoot_plan") and not p["shoot_done"] and not p.get("shoot_hold")}
-        _notify_shoot(sheets, now, open_keys)
+                     if p.get("shoot_ok") and p.get("shoot_plan") and not _shoot_in(p) and not p.get("shoot_hold")}
+        _notify_shoot(sheets, now, open_keys, near_items(plans, now.date()))
     return events
 
 
@@ -1097,7 +1219,7 @@ def _post_channel(sheets, now: _dt.datetime, rows: list[list], kind: str) -> Non
     print(f"[shoot] 촬샘 {kind} 채널 게시 {len(todo)}건({stamp.split()[0]})")
 
 
-def _notify_shoot(sheets, now: _dt.datetime, open_keys: set | None = None) -> None:
+def _notify_shoot(sheets, now: _dt.datetime, open_keys: set | None = None, near: dict | None = None) -> None:
     # ★토·일엔 촬샘 알림 3종 모두 보내지 않는다(사용자 지시 2026-11-23). notified 빈칸인 행은 월요일 첫 발송 시각에 나간다
     if now.weekday() >= 5:
         print("[shoot] 주말 — 촬샘 알림 발송 보류(월요일에 발송)")
@@ -1107,6 +1229,10 @@ def _notify_shoot(sheets, now: _dt.datetime, open_keys: set | None = None) -> No
                                               range=f"'{SHOOT_TAB}'!A2:{_col(len(SHOOT_HEADER))}").execute().get("values", [])
     col = _col(SHOOT_HEADER.index("notified") + 1)    # I — 'md' 열(J)이 붙어도 notified 는 I
     _notify_remind(sheets, now, rows, col, open_keys or set())
+    try:
+        _notify_near(sheets, now, rows, col, near or {})
+    except Exception as e:
+        print(f"::warning::[shoot] 촬샘 발매임박 알림 오류: {type(e).__name__}: {e}")
     for kind in SHOOT_CHANNEL_KINDS:        # 채널 게시는 DM 과 독립 — DM 실패해도 채널은 나간다
         try:
             _post_channel(sheets, now, rows, kind)

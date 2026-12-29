@@ -41,6 +41,7 @@ ROUTES = {
     "inb_chg": ("md", "ds", "content", "online", "offline"),   # 상품 입고 예정일 변경 = 발매일 변경과 같은 팀, 소싱은 바꾸는 주체라 제외(사용자 12/4)
     "shoot_chg": ("md", "content"),                  # 소싱 제외 — 촬샘일을 바꾸는 주체(사용자 11/17)
     "shoot_miss": ("md", "sc", "content", "online"),
+    "shoot_near": ("md", "sc"),                       # 발매 D-21 콘텐츠 미입고 = 기획·소싱(사용자 12/29)
     "shoot_pre": ("md", "sc"),                        # D-7 독촉 = 기획·소싱만(사용자 11/17)
 }
 ROLE_KO = {"md": "기획", "ds": "디자인", "sc": "소싱", "content": "콘텐츠마케팅", "online": "온라인", "offline": "오프라인"}
