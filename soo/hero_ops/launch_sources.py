@@ -103,6 +103,7 @@ def save_state(sheets, app: str, st: dict[str, list]) -> None:
     from soo.hero_ops import launch_plan
     launch_plan._ensure(sheets, STATE_TAB, STATE_HEADER)
     rows = [STATE_HEADER] + [[s, *st[s]] for s in sorted(st, key=season_key)]
+    rows += [[""] * len(STATE_HEADER)] * 20      # 시즌이 줄면 옛 줄이 꼬리에 남아 load_state 가 그걸 마지막 값으로 읽는다
     sheets.spreadsheets().values().update(spreadsheetId=app, range=f"'{STATE_TAB}'!A1", valueInputOption="RAW",
                                           body={"values": rows}).execute()
 
