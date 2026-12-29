@@ -8,7 +8,7 @@
   · 링크 칸은 주소 글자·하이퍼링크·파일 칩 모두 받는다.
   · 새 링크를 못 읽으면 그 시즌은 **마지막으로 정상이던 파일**로 계속 돌고(앱 시트 `_OPS_LAUNCH_SRC`), C열에 이유를 적고 스텝을 실패시켜 알린다(같은 이유로 매시 울리지 않게 C열 글이 바뀐 때만).
   · 링크가 그대로인데 못 읽으면 원천의 일시 장애로 보고 예외 — 아무것도 쓰지 않는다(예전과 같음).
-  · 표를 못 찾으면 마지막 정상 목록으로 돌고 알린다. 줄을 지운 시즌은 더 안 읽는다([자동] 품번별 탭의 기존 줄은 남는다).
+  · 표를 못 찾으면 마지막 정상 목록으로 돌고 알린다. 줄을 지운 시즌은 더 안 읽는다(12/29 26FW 뺌. 입고-발매 대시보드는 기본 시즌이라 계속 본다)([자동] 품번별 탭의 기존 줄은 남는다).
 """
 from __future__ import annotations
 
@@ -153,7 +153,10 @@ def choose(entries: list[dict] | None, state: dict[str, list], load, check) -> t
     return grids, new, notes, bad
 
 
-def load(sheets, drive, sid: str, app: str, check, apply: bool) -> tuple[dict, list[str]]:
+def load(sheets, drive, sid: str, app: str, check, apply: bool):
+    """→ (grids, 새로 알릴 문제, 시즌 구성이 바뀌었나, 상태 저장 함수).
+
+    저장은 호출부가 [자동] 탭을 다 쓴 뒤에 부른다 — 먼저 저장하면 쓰다 실패했을 때 다음 실행이 '구성 변화'를 몰라 빈칸 가드에 막힌다."""
     m = sheets.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties(sheetId,title)").execute()
     title = next((x["properties"]["title"] for x in m["sheets"] if x["properties"]["sheetId"] == TAB_ID), None)
     entries = None
@@ -174,10 +177,16 @@ def load(sheets, drive, sid: str, app: str, check, apply: bool) -> tuple[dict, l
               for e in entries or [] if notes.get(e["row"]) and notes[e["row"]] != e["status"]]
         if up:
             sheets.spreadsheets().values().batchUpdate(spreadsheetId=sid, body={"valueInputOption": "RAW", "data": up}).execute()
-        keep = {s: v for s, v in state.items() if s not in new and any(b.startswith(s) for b in bad)}
-        if {**keep, **new} != state:
-            save_state(sheets, app, {**keep, **new})
+    keep = {s: v for s, v in state.items() if s not in new and any(b.startswith(s) for b in bad)}
+    after = {**keep, **new}
+
+    def commit() -> None:
+        if after != state:
+            save_state(sheets, app, after)
+    changed = set(after) != set(state)
+    if changed:
+        print(f"[src] 시즌 구성 변경 {sorted(state)} → {sorted(after)}")
     if entries is None:
-        return grids, bad
+        return grids, bad, changed, commit
     return grids, [f"{e['raw'] or '(시즌 빈칸)'} {notes[e['row']]}" for e in entries
-                   if notes[e["row"]].startswith("오류") and notes[e["row"]] != e["status"]]
+                   if notes[e["row"]].startswith("오류") and notes[e["row"]] != e["status"]], changed, commit

@@ -402,7 +402,8 @@ def _col(n: int) -> str:
     return s
 
 
-def sync_tab(sheets, sheet_id: str, tab: str, hdr_row: int, data_row: int, new_rows: list[list[str]], key_label: str, apply: bool, tag: str) -> dict:
+def sync_tab(sheets, sheet_id: str, tab: str, hdr_row: int, data_row: int, new_rows: list[list[str]], key_label: str, apply: bool, tag: str,
+             allow_blank: bool = False) -> dict:
     hdr = sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=f"'{tab}'!A{hdr_row}:AZ{hdr_row}").execute().get("values", [[]])[0]
     width = max(j for j, x in enumerate(hdr) if _n(x)) + 1        # 라벨 있는 열까지만 다시 쓴다
     key_j = next(j for j, x in enumerate(hdr) if _n(x) == _n(key_label))
@@ -434,7 +435,7 @@ def sync_tab(sheets, sheet_id: str, tab: str, hdr_row: int, data_row: int, new_r
     # ★반쯤 읽은 원천 가드 — 12/11 작업의뢰 기획시트에 행이 대량으로 붙는 동안 발매1 수식이 재계산 중이라 상품 실입고일
     #   89품번이 빈칸으로 읽혔고, 다음 실행엔 다시 채워졌다([[CLAUDE 1-4]]). 채워져 있던 칸이 한꺼번에 비면 쓰지 않는다.
     lim = max(20, len(old) // 50)
-    if blanked > lim:
+    if blanked > lim and not allow_blank:      # 시즌을 넣고 뺀 첫 실행은 두 시즌 공용 품번의 값이 바뀌는 게 정상
         st["skip"] = f"원천 불안정 의심 — 채워진 칸이 빈칸으로 {blanked}개(한도 {lim}) — 이번엔 쓰지 않는다"
     if not apply or st.get("skip"):
         return st
@@ -489,21 +490,23 @@ def main() -> None:
     sh, dr = svc["sheets"], svc["drive"]
     # 시즌·파일은 이관본 '기존 대비 변경점' 탭의 표에서(콘텐츠팀이 시즌마다 링크를 넣는다)
     from soo.hero_ops.launch_copy_auto import APP_SHEET_ID
-    grids, src_bad = launch_sources.load(sh, dr, COPY_ID, APP_SHEET_ID, check_season, a.apply)
+    grids, src_bad, season_changed, commit = launch_sources.load(sh, dr, COPY_ID, APP_SHEET_ID, check_season, a.apply)
     fails = []
     for sid, name in TARGETS:            # 원본·이관본을 같은 원천 읽기로 — 이관본 실패가 원본을 막지 않게 따로 잡는다
         try:
-            sync_target(sh, sid, name, grids, a.apply)
+            sync_target(sh, sid, name, grids, a.apply, season_changed)
         except Exception as e:           # noqa: BLE001 — 끝에서 다시 올린다
             print(f"[raw] [{name}] 실패: {type(e).__name__}: {e}")
             fails.append(name)
+    if a.apply and not fails:            # [자동] 탭을 다 쓴 뒤에만 시즌 상태를 넘긴다
+        commit()
     if src_bad:                          # 정상 시즌은 다 반영한 뒤에 알린다(워크플로 실패 알림)
         fails += [f"시즌 링크 — {x}" for x in src_bad]
     if fails:
         raise SystemExit(f"[raw] 실패한 대상: {fails}")
 
 
-def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
+def sync_target(sh, sid: str, name: str, grids: dict, apply: bool, season_changed: bool = False) -> None:
     plan_tab, sku_tab = _tab_name(sh, PLAN_TAB, sid), _tab_name(sh, SKU_TAB, sid)
     ph = sh.spreadsheets().values().get(spreadsheetId=sid, range=f"'{plan_tab}'!A{PLAN_HDR}:AZ{PLAN_HDR}").execute()["values"][0]
     kh = sh.spreadsheets().values().get(spreadsheetId=sid, range=f"'{sku_tab}'!A{SKU_HDR}:AZ{SKU_HDR}").execute()["values"][0]
@@ -515,7 +518,7 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
     held: list[str] = []
     for tab, hr, dr_, rows, key, tag in ((plan_tab, PLAN_HDR, PLAN_DATA, prow, "스타일넘버", "plan"),
                                          (sku_tab, SKU_HDR, SKU_DATA, krow, "신품번 + SKU", "sku")):
-        st = sync_tab(sh, sid, tab, hr, dr_, rows, key, apply, tag)
+        st = sync_tab(sh, sid, tab, hr, dr_, rows, key, apply, tag, season_changed)
         if st.get("skip", "").startswith("원천 불안정"):
             held.append(f"{tab} {st['skip']}")
         print(f"[raw] [{name}] {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
