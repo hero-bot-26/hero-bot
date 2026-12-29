@@ -209,6 +209,30 @@ jobs:
           [2026년] 탭이 직전 값에 머문다.
           예외부터 볼 것: '반쯤 읽은 것으로 보고 쓰지 않는다'면 발매1·기획시트 행수 미달(원천 이상·읽기 실패), '헤더 못 찾음'이면 원천 라벨 개명, '탭 없음'이면 RAW 탭 개명·삭제."
 
+      # 차주 발매 예정 리스트 — 목 14시 이후 첫 실행에 슬랙 스레드, 이후 일정 변경은 그 스레드에 댓글(MDP 봇).
+      # ★반드시 RAW 동기화 **뒤** — 그 스텝이 발매1 날짜 변경을 [2026년] 요청 일자에 먼저 반영한다.
+      - name: 차주 발매 리스트 슬랙
+        id: lweek
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        continue-on-error: true
+        env:
+          GOOGLE_SA_JSON:           ${{ secrets.GOOGLE_SA_JSON }}
+          GOOGLE_OAUTH_CREDENTIALS: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS }}
+          GOOGLE_OAUTH_TOKEN:       ${{ secrets.GOOGLE_OAUTH_TOKEN }}
+          SLACK_MDP_BOT_TOKEN:      ${{ secrets.SLACK_MDP_BOT_TOKEN }}
+        run: python -m soo.hero_ops.launch_week --apply
+
+      - name: 차주 발매 리스트 실패 알림
+        if: ${{ steps.lweek.outcome == 'failure' }}
+        continue-on-error: true
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        run: >-
+          python -m soo.hero_ops.notify
+          "⚠️ 차주 발매 예정 리스트 슬랙(launch_week) 실패 ($(TZ=Asia/Seoul date '+%m/%d %H:%M') KST) —
+          목요일 공유 또는 변경 댓글이 안 나갔다. 다음 매시 실행이 다시 시도한다.
+          예외부터 볼 것: '라벨 못 찾음'이면 [2026년] 4행 머리글 개명, 'not_in_channel'이면 MDP 봇 채널 초대."
+
       - name: 오프라인 분배 실패 알림
         if: ${{ steps.dist.outcome == 'failure' }}
         continue-on-error: true
