@@ -7,7 +7,11 @@
      C 요청 시간(11:00/17:00)은 콘텐츠가 고른다(빈칸 → '필수 정보 점검'에 잡힌다).
   ② 빈칸 채우기 — H 제품 구분(성별·팀 구분에서) · M 고위험 소재(상품명·혼용률에서 다운/캐시미어로 **확인될 때만**, '해당없음'은 안 넣는다).
   ③ AC 발매 완료 — 입고-발매 대시보드 `_OPS_LAUNCH`(상품 DB 판매중 전환) 가 발매완료·지연발매면 체크. **켜기만 하고 끄지 않는다.**
-★사람이 쓴 칸은 덮지 않는다 — 전부 '빈칸일 때만'(AC 는 FALSE→TRUE 만). 기본 드라이런, --apply 때만 쓴다([[CLAUDE 1-7]]).
+  ④ 요청 일자 — 발매1 발매일이 **바뀌면** 그 품번&컬러 줄의 요청 일자도 새 날짜로 바꾼다(사용자 2026-12-29). 매시.
+     직전 실행의 발매1 날짜를 앱 시트 `_OPS_LAUNCH_REQ` 에 두고 비교한다 — 사람이 요청 일자만 고친 줄은 발매1 이 다시 바뀔 때까지 그대로.
+     발매 완료·발매 취소 줄과 새 날짜가 이미 지난 경우는 건드리지 않는다.
+  ⑤ 사람이 지운 줄은 다시 만들지 않는다(12/29 콘텐츠팀에 행 삭제 권한). 지운 뒤 발매1 날짜가 바뀌면 그때 새로 만든다.
+★사람이 쓴 칸은 덮지 않는다 — ④ 말고는 전부 '빈칸일 때만'(AC 는 FALSE→TRUE 만). 기본 드라이런, --apply 때만 쓴다([[CLAUDE 1-7]]).
 ★열은 4행 라벨로 찾는다([[CLAUDE 1-1]]).
 """
 from __future__ import annotations
@@ -27,6 +31,9 @@ CREATE_MAX = 400                  # 한 번에 이보다 많으면 이상 — �
 APP_SHEET_ID = "1_tZDl-heZyWT4VQYIAT3ZHFeMoQlK2FSOpEMyZjqvm0"
 LAUNCH_TAB = "_OPS_LAUNCH"
 LAUNCHED = ("발매완료", "지연발매")
+REQ_TAB = "_OPS_LAUNCH_REQ"       # 품번&컬러 → 직전에 본 발매1 발매일 · [2026년] 에 줄이 있었는지
+REQ_HEADER = ["key", "plan", "listed"]
+MOVE_MAX = 150                    # 한 번에 이보다 많이 바뀌면 발매1 을 잘못 읽은 것으로 보고 멈춘다
 ORIGIN_LABEL, ORIGIN_AUTO = "생성 경로", "자동(발매1)"
 H_OF_GENDER = {"남성": "맨즈", "여성": "우먼즈", "키즈": "키즈"}
 
@@ -114,6 +121,69 @@ def _save_mark(sheets, sid: str, mark: dict | None, day: str) -> None:
     sheets.spreadsheets().batchUpdate(spreadsheetId=sid, body={"requests": [req]}).execute()
 
 
+def plan_dates(detail: list[list[str]], D: dict) -> dict[str, str]:
+    """품번&컬러 → 발매1 발매일(ISO). 같은 키가 서로 다른 날짜로 두 번 나오면 뺀다(어느 쪽인지 모른다)."""
+    seen = collections.defaultdict(set)
+    for d in detail:
+        ld = work_req.norm_date(d[D["발매일"]])
+        if d[D["조회키"]] and ld:
+            seen[d[D["조회키"]]].add(ld.isoformat())
+    return {k: next(iter(v)) for k, v in seen.items() if len(v) == 1}
+
+
+def date_moves(rows: list[dict], plan: dict[str, str], prev: dict[str, tuple[str, bool]], today: str) -> list[tuple[int, str, str, str]]:
+    """요청 일자를 바꿀 줄 [(행 index, 키, 지금, 새 날짜)]. rows = {i, key, date, auto, closed}. 순수 함수(시험용)."""
+    out = []
+    for r in rows:
+        new = plan.get(r["key"])
+        if not new or r["closed"] or new == r["date"] or new < today:
+            continue
+        old = prev.get(r["key"], ("", False))[0]
+        if (old and old != new) or (not old and r["auto"]):   # 발매1 이 바뀜 / 첫 실행: 자동으로 만든 줄만 맞춘다
+            out.append((r["i"], r["key"], r["date"], new))
+    return out
+
+
+def deleted_by_hand(key: str, plan: dict[str, str], prev: dict[str, tuple[str, bool]]) -> bool:
+    """전에 줄이 있었는데 지금 없고, 발매1 날짜도 그때 그대로 — 사람이 지운 줄."""
+    old, listed = prev.get(key, ("", False))
+    return listed and old == plan.get(key, "")
+
+
+def next_state(plan: dict[str, str], prev: dict[str, tuple[str, bool]], have: set[str]) -> dict[str, tuple[str, bool]]:
+    """다음 실행이 비교할 상태. 지워진 줄은 지울 때의 발매1 날짜를 얼려 둔다."""
+    out = dict(prev)
+    for k in set(plan) | have:
+        if k in have:
+            out[k] = (plan.get(k) or prev.get(k, ("", False))[0], True)
+        elif not prev.get(k, ("", False))[1]:
+            out[k] = (plan[k], False)
+    return out
+
+
+def _load_state(sheets) -> dict[str, tuple[str, bool]]:
+    meta = sheets.spreadsheets().get(spreadsheetId=APP_SHEET_ID, fields="sheets.properties(title)").execute()
+    if not any(x["properties"]["title"] == REQ_TAB for x in meta["sheets"]):
+        return {}
+    v = sheets.spreadsheets().values().get(spreadsheetId=APP_SHEET_ID, range=f"'{REQ_TAB}'!A2:C").execute().get("values", [])
+    return {r[0]: (r[1] if len(r) > 1 else "", len(r) > 2 and r[2] == "1") for r in v if r and r[0]}
+
+
+def _save_state(sheets, state: dict[str, tuple[str, bool]]) -> None:
+    from soo.hero_ops import launch_plan
+    launch_plan._ensure(sheets, REQ_TAB, REQ_HEADER)
+    rows = [REQ_HEADER] + [[k, a, "1" if b else ""] for k, (a, b) in sorted(state.items())]
+    meta = sheets.spreadsheets().get(spreadsheetId=APP_SHEET_ID, fields="sheets.properties(title,sheetId,gridProperties)").execute()
+    p = next(x["properties"] for x in meta["sheets"] if x["properties"]["title"] == REQ_TAB)
+    if p["gridProperties"]["rowCount"] < len(rows) + 100:
+        sheets.spreadsheets().batchUpdate(spreadsheetId=APP_SHEET_ID, body={"requests": [{"updateSheetProperties": {
+            "properties": {"sheetId": p["sheetId"], "gridProperties": {"rowCount": len(rows) + 1000}},
+            "fields": "gridProperties.rowCount"}}]}).execute()
+    # 키는 줄지 않는다(next_state 가 prev 를 물려받는다) — 덮어쓰면 꼬리가 남지 않는다
+    sheets.spreadsheets().values().update(spreadsheetId=APP_SHEET_ID, range=f"'{REQ_TAB}'!A1", valueInputOption="RAW",
+                                          body={"values": rows}).execute()
+
+
 def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids: dict, gender_map: dict,
         apply: bool, now: _dt.datetime) -> dict:
     today = now.date()
@@ -122,11 +192,11 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
     last = _col(p["gridProperties"]["columnCount"])
     hdr = sheets.spreadsheets().values().get(spreadsheetId=sid, range=f"'{TAB}'!A{HDR_ROW}:{last}{HDR_ROW}").execute()["values"][0]
     J = {_n(x): j for j, x in enumerate(hdr) if _n(x)}
-    need = ["요청일자", "요청시간", "제품구분", "품번", "품번&컬러", "고위험소재", "발매완료", "작성시간", _n(ORIGIN_LABEL)]
+    need = ["요청일자", "요청시간", "제품구분", "품번", "품번&컬러", "고위험소재", "발매완료", "작성시간", _n(ORIGIN_LABEL), "발매취소"]
     miss = [x for x in need if x not in J]
     if miss:
         raise RuntimeError(f"[2026년] 라벨 못 찾음: {miss}")
-    cB, cC, cH, cI, cK, cM, cAC, cAG, cO = (J[x] for x in need)
+    cB, cC, cH, cI, cK, cM, cAC, cAG, cO, cX = (J[x] for x in need)
     grid = sheets.spreadsheets().values().get(spreadsheetId=sid, range=f"'{TAB}'!A{DATA_ROW}:{last}",
                                               valueRenderOption="FORMATTED_VALUE").execute().get("values", [])
     W = len(hdr)
@@ -148,6 +218,23 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
     def put(row_i: int, j: int, val) -> None:
         upd.append({"range": f"'{TAB}'!{_col(j + 1)}{DATA_ROW + row_i}", "values": [[val]]})
 
+    # ④ 발매1 날짜 변경 → 요청 일자
+    plan, prev = plan_dates(detail, D), _load_state(sheets)
+    lines = []
+    for i in used:
+        r = grid[i]
+        cur = work_req.norm_date(str(r[cB]).replace(" ", ""))
+        lines.append({"i": i, "key": str(r[cK]).strip(), "date": cur.isoformat() if cur else "",
+                      "auto": str(r[cO]).strip() == ORIGIN_AUTO,
+                      "closed": "TRUE" in (str(r[cAC]).strip().upper(), str(r[cX]).strip().upper())})
+    moves = date_moves(lines, plan, prev, today.isoformat())
+    if len(moves) > MOVE_MAX:
+        raise RuntimeError(f"[2026년] 요청 일자 변경 {len(moves)}줄 > {MOVE_MAX} — 발매1 을 잘못 읽은 것으로 보고 쓰지 않는다")
+    for i, k, a, b in moves:
+        put(i, cB, b)
+    if moves:
+        st["요청 일자 변경"] = [f"{k} {a}→{b}" for _, k, a, b in moves]
+
     # ① 요청 줄 생성
     cand = {}
     for d in detail:
@@ -159,6 +246,9 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
             continue
         if "오프라인" in d[D["컬러추가"]]:          # 발매1 '컬러추가' 칸 '오프라인 전용' — 온라인 발매 요청 대상 아님(12/11 후보 24줄)
             st["제외: 오프라인 전용"] += 1
+            continue
+        if deleted_by_hand(k, plan, prev):
+            st["제외: 사람이 지운 줄"] += 1
             continue
         cand[k] = (ld, sty, h_of(d[D["성별"]], d[D["구분"]]))
     st["생성 대상"] = len(cand)
@@ -214,9 +304,21 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
         st["AC 건너뜀"] = f"{type(e).__name__}: {e}"
     st["쓸 칸"] = len(upd)
     if apply and upd:
+        # ★행 번호로 쓴다 — 읽은 뒤 누가 행을 지우거나 옮겼으면 엉뚱한 줄에 들어간다. 쓰기 직전에 품번&컬러 열을 다시 읽어 대조
+        c = _col(cK + 1)
+        again = sheets.spreadsheets().values().get(spreadsheetId=sid, range=f"'{TAB}'!{c}{DATA_ROW}:{c}").execute().get("values", [])
+        a_, b_ = [str((r or [""])[0]).strip() for r in again], [str(r[cK]).strip() for r in grid]
+        W_ = max(len(a_), len(b_))
+        if a_ + [""] * (W_ - len(a_)) != b_ + [""] * (W_ - len(b_)):
+            st["보류"] = "읽는 사이 행이 바뀜 — 다음 매시 실행에서 다시"
+            return dict(st)
         for s in range(0, len(upd), 500):
             sheets.spreadsheets().values().batchUpdate(spreadsheetId=sid, body={"valueInputOption": "USER_ENTERED",
                                                                                 "data": upd[s:s + 500]}).execute()
+    if apply:
+        state = next_state(plan, prev, {x["key"] for x in lines if x["key"]} | set(cand))
+        if state != prev:
+            _save_state(sheets, state)
     if apply and due:                           # 쓰기가 끝난 뒤에만 표시 — 중간에 끊기면 다음 실행이 다시 만든다(있는 키는 건너뜀)
         _save_mark(sheets, sid, mark, today.isoformat())
     return dict(st)
