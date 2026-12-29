@@ -71,7 +71,7 @@ def risk_of(names: list[str], blends: list[str], fabric2: list[str]) -> str:
 def _style_facts(grids: dict) -> dict[str, dict]:
     """품번 → {blend: [...], fabric2: [...]} — 기획시트 '혼용률'(27SS)·'2'(26FW 다운/패딩) 라벨로."""
     out: dict[str, dict] = collections.defaultdict(lambda: {"blend": [], "fabric2": []})
-    for season in ("26FW", "27SS"):
+    for season in sorted({s for s, _ in grids}):
         g = grids.get((season, "기획"))
         if not g:
             continue

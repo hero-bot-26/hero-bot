@@ -1,11 +1,12 @@
-"""차주 발매 예정 리스트 — 매주 목요일 슬랙 스레드 + 그 뒤 바뀐 일정은 같은 스레드에 댓글 (2026-12-29).
+"""차주·금일 발매 예정 리스트 — 매주 목요일/발매 당일 슬랙 스레드 + 그 뒤 바뀐 일정은 차주 스레드에 댓글 (2026-12-29).
 
 왜 있나 (양도원님 12/23 문의 · 사용자 12/29 지시)
   콘텐츠가 매주 [2026년] 탭을 캡처해 '차주 발매 예정 리스트' 스레드를 만들고, 유관부서가 거기서 일정 변경을 확인했다.
   올린 뒤에도 일정이 계속 바뀌어 그 대응까지 전부 수기였다 → 올리기와 '변경 댓글' 둘 다 봇이 한다.
 
 흐름 (매시 CI, launch_raw_sync **뒤** — 그 스텝이 발매1 날짜 변경을 [2026년] 요청 일자에 먼저 반영한다)
-  ① 목요일 14시(KST) 이후 첫 실행: 다음 주(월~일) 발매분을 본문(날짜·시간별 SKU 수) + 댓글(제품 구분별 표)로 올린다.
+  ⓪ 발매가 있는 날 09시 이후 첫 실행(16시까지): 그날 발매분을 같은 모양으로 올린다(원장 키 day|날짜|받는 곳).
+  ① 목요일 09시(KST) 이후 첫 실행: 다음 주(월~일) 발매분을 본문(날짜·시간별 SKU 수) + 댓글(제품 구분별 표)로 올린다.
      목요일 실행이 빠지면 그 주 일요일까지 다음 실행이 대신한다. 원장(주차×받는 곳)으로 한 번만.
   ② 08~20시: 올린 주가 끝날 때까지 올릴 때의 목록과 지금 [2026년] 을 비교해 날짜·시간 변경, 빠짐, 추가를 스레드에 댓글로 단다.
      빈 요청 시간이 채워진 것은 변경으로 안 본다(콘텐츠가 매주 하는 정상 입력).
@@ -24,6 +25,7 @@ import collections
 import datetime as _dt
 import json
 import os
+import re
 from pathlib import Path
 
 from soo.auth import build_services, get_credentials
@@ -35,7 +37,8 @@ SHEET_ID = "1rRBEXqD26VXeNciGL0Hz-5c3Y9ImEyFn-GiF1Lg8veI"
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/edit?gid=1004885207#gid=1004885207"
 PREVIEW_TO = "U09BU1F85TR"
 TARGET = PREVIEW_TO              # 받는 곳(채널 ID) — 채널이 정해지면 여기만 바꾼다
-POST_WEEKDAY, POST_HOUR = 3, 14  # 목요일 14시 — 기존 수기 공유가 12/17(목) 14시
+POST_WEEKDAY, POST_HOUR = 3, 9   # 목요일 09시 — #pb제품발매-및-관리 12월 수기 공유 7건 중 5건이 목 09시
+DAY_HOURS = range(9, 17)         # 금일 리스트도 수기 때 발매 당일 09시. 발매 시각(보통 17시)이 지나면 안 올린다
 LEDGER = "_OPS_LAUNCH_WEEK"
 LEDGER_HEADER = ["key", "week", "target", "channel_ts", "posted_at", "state", "updated_at"]
 GROUPS = ["맨즈", "우먼즈", "키즈", "제품", "홈"]
@@ -89,7 +92,13 @@ def colors(keys: list[str], style: str) -> str:
     return ", ".join(k[len(style):].lstrip("-") if k.startswith(style) else k for k in keys if k != style)
 
 
-def head_text(wk: dict[str, dict], mon: _dt.date, tag: str = "") -> str:
+def _labels(names: list[str]) -> str:
+    """제품명 앞 [헬리녹스 컬래버]·[시티 레저] 같은 묶음 → '[시티 레저] 2sku 포함'(수기 공유 때 쓰던 표기)."""
+    c = collections.Counter(m[0] for n in names if (m := re.match(r"\[[^\]]+\]", n)))
+    return ", ".join(f"{k} {v}sku" for k, v in c.most_common()) + " 포함" if c else ""
+
+
+def head_text(wk: dict[str, dict], mon: _dt.date, tag: str = "", day: bool = False) -> str:
     sun = mon + _dt.timedelta(days=6)
     slot = collections.defaultdict(collections.Counter)
     for x in wk.values():
@@ -97,7 +106,14 @@ def head_text(wk: dict[str, dict], mon: _dt.date, tag: str = "") -> str:
     lines = []
     for (d, t), c in sorted(slot.items(), key=lambda z: (z[0][0], z[0][1] or "99")):
         g = ", ".join(f"{k} {c[k]}" for k in sorted(c, key=lambda k: GROUPS.index(k) if k in GROUPS else 99))
-        lines.append(f":spiral_calendar_pad: *{md(d)} {t or '시간 미정'} / {sum(c.values())}sku*  ({g})")
+        lb = _labels([x["n"] for x in wk.values() if (x["d"], x["t"]) == (d, t)])
+        lines.append(f":spiral_calendar_pad: *{md(d)} {t or '시간 미정'} / {sum(c.values())}sku*  ({g})" + (f"\n        {lb}" if lb else ""))
+    if day:
+        return (f"{tag}안녕하세요! *금일 발매 예정 리스트* 공유드립니다.\n" + "\n".join(lines)
+                + f"\n\n상품별 목록은 스레드에 있어요.\n<{SHEET_URL}|발매 예정 리스트 열기>")
+    off = [g for g in ("맨즈", "우먼즈") if not any(x["g"] == g for x in wk.values())]
+    if off:                                      # 수기 땐 '차주 맨 발매 한 주 쉬어갑니다' 로 따로 알렸다(12/24)
+        lines.append(f"{', '.join(off)} 발매는 한 주 쉬어가요.")
     return (f"{tag}안녕하세요! *차주 발매 예정 리스트* 공유드립니다. ({mon.month}/{mon.day}~{sun.month}/{sun.day})\n" + "\n".join(lines)
             + "\n\n상품별 목록은 스레드에 있어요. 일정이 다르면 *작업의뢰 발매1* 날짜를 수정해 주세요."
             + "\n수정된 일정은 시트에 자동 반영되고, 이 스레드에 댓글로 알려드려요."
@@ -162,8 +178,8 @@ def _send(text: str, to: str, thread: str | None = None, blocks: list | None = N
     return r["channel"], r["ts"]
 
 
-def _post(wk: dict[str, dict], mon: _dt.date, to: str, tag: str = "") -> tuple[str, str]:
-    return _send(head_text(wk, mon, tag), to)
+def _post(wk: dict[str, dict], mon: _dt.date, to: str, tag: str = "", day: bool = False) -> tuple[str, str]:
+    return _send(head_text(wk, mon, tag, day), to)
 
 
 def _post_tables(wk: dict[str, dict], ch: str, ts: str) -> None:
@@ -171,8 +187,12 @@ def _post_tables(wk: dict[str, dict], ch: str, ts: str) -> None:
         _send(title, ch, ts, [{"type": "section", "text": {"type": "mrkdwn", "text": title}}, table_block(rows)])
 
 
+def day_items(items: dict[str, dict], day: _dt.date) -> dict[str, dict]:
+    return {k: x for k, x in items.items() if x["d"] == day.isoformat()}
+
+
 def due_week(now: _dt.datetime) -> _dt.date | None:
-    """지금 올릴 차례면 다음 주 월요일. 목 14시 ~ 일요일 20시, 발송은 08~20시."""
+    """지금 올릴 차례면 다음 주 월요일. 목 09시 ~ 일요일 20시, 발송은 08~20시."""
     if not 8 <= now.hour < 20:
         return None
     if now.weekday() < POST_WEEKDAY or (now.weekday() == POST_WEEKDAY and now.hour < POST_HOUR):
@@ -195,6 +215,9 @@ def main() -> None:
         print(head_text(wk, nxt))
         for t, rows in tables(wk):
             print(t, *rows, sep="\n  ")
+        nd = min((x["d"] for x in items.values() if x["d"] >= now.date().isoformat()), default=None)
+        if nd:
+            print("\n--- 가장 가까운 발매일의 금일 글\n" + head_text(day_items(items, _dt.date.fromisoformat(nd)), nxt, day=True))
         if a.preview and wk:
             ch, ts = _post(wk, nxt, PREVIEW_TO, "[미리보기] ")
             _post_tables(wk, ch, ts)
@@ -212,8 +235,10 @@ def main() -> None:
     # ② 올린 주의 변경 댓글
     for i, r in enumerate(rows):
         r = (r + [""] * len(LEDGER_HEADER))[:len(LEDGER_HEADER)]
+        if not r[1]:
+            continue
         mon = _dt.date.fromisoformat(r[1])
-        if r[2] != TARGET or now.date() > mon + _dt.timedelta(days=6) or not 8 <= now.hour < 20:
+        if r[0].startswith("day|") or r[2] != TARGET or now.date() > mon + _dt.timedelta(days=6) or not 8 <= now.hour < 20:
             continue
         old = json.loads(r[5])
         lines, cur = diff_week(old, items, mon)
@@ -225,6 +250,16 @@ def main() -> None:
             print(f"[week] {r[1]} 주 변경 {len(lines)}건 댓글")
         if cur != old:                       # 댓글이 나간 뒤에만 상태를 넘긴다
             save(i, r[:5] + [json.dumps(cur, ensure_ascii=False, separators=(",", ":")), stamp])
+    # ⓪ 금일 발매
+    td = now.date()
+    dkey, today = f"day|{td}|{TARGET}", day_items(items, td)
+    if today and now.hour in DAY_HOURS and not any(r and r[0] == dkey for r in rows):
+        ch, ts = _post(today, td, TARGET, day=True)
+        row = [dkey, td.isoformat(), TARGET, f"{ch}|{ts}", stamp, "", stamp]
+        save(len(rows), row)
+        rows.append(row)
+        _post_tables(today, ch, ts)
+        print(f"[week] 금일 {td} {len(today)}sku 발송")
     # ① 새 주 올리기
     mon = due_week(now)
     key = f"{mon}|{TARGET}"
