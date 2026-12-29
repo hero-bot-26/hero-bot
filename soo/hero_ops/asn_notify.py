@@ -165,8 +165,6 @@ SLOW_WINDOW_DAYS = 14      # 납품일이 이보다 오래되면 안 본다(백�
 # ★백필 방지 — `_ASN` 탭은 45일치를 담으므로 원장만 보고 "안 보낸 것"을 고르면
 #   첫 실행에 718건(=45일 전부)이 한 번에 나간다(실측). 최근 등록분만 대상으로 한다.
 SINCE_DAYS = 2
-# 메시지 길이 상한 — 넘치면 나머지는 한 줄로 접는다.
-MAX_GROUPS = 12
 
 
 def _last_col() -> str:
@@ -394,8 +392,7 @@ def build_message(groups: list[dict], as_of: datetime.date, kind: str = "asn") -
         lines = [f"*ASN 등록됐어요!* · {len(groups)}건 · {total:,}장",
                  "_업체가 물류센터로 보내겠다고 ASN 등록완료한 건입니다. 실물 물류 입고 전 단계예요._",
                  ""]
-    shown, rest = groups[:MAX_GROUPS], groups[MAX_GROUPS:]
-    for g in shown:
+    for g in groups:                       # 전부 싣는다 — 길면 발송 때 나눠 보낸다(사용자 지시 2026-12-29)
         items = sorted(g["items"], key=lambda x: -x["qty"])
         sub = sum(i["qty"] for i in items)
         # 1줄 = 히어로 / 상품코드 / 상품명 / 업체
@@ -450,10 +447,6 @@ def build_message(groups: list[dict], as_of: datetime.date, kind: str = "asn") -
             f"디자이너 {own['ds']}" if own.get("ds") else "",
             f"소싱 {own['sc']}" if own.get("sc") else ""] if x)
         lines.append(f"_→ {who}_" if who else "_→ 담당자 미매핑_")
-        lines.append("")
-    if rest:
-        rq = sum(i["qty"] for g in rest for i in g["items"])
-        lines.append(f"_외 {len(rest)}개 STY · {rq:,}장 — 앱에서 전체 보기_")
         lines.append("")
     lines.append(f"자세한 내용은 대시보드에서 → <{APP_URL}|컬러별 ASN 등록 · 물류 입고 보기>")
     if not ASN_LIVE:
@@ -545,7 +538,8 @@ def _recipients(groups):
 
 def _send_one(msg: str, target: str, tok: str) -> bool:
     from soo import persona
-    ts = persona.send_slack(msg, bot_token=tok, target=target, persona=persona.RANKING_BOT)
+    from soo.hero_ops import alert_route
+    ts = alert_route.send_parts(lambda m: persona.send_slack(m, bot_token=tok, target=target, persona=persona.RANKING_BOT), msg)
     print(f"    발송 {target}: {'OK' if ts else '실패'}")
     return bool(ts)
 

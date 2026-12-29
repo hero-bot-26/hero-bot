@@ -660,7 +660,7 @@ def format_changes(rows: list[list], now: _dt.datetime, test: bool = False, who:
     todo = [(i, r) for i, r in enumerate(rows)]
     md = lambda x: f"{int(x[5:7])}/{int(x[8:10])}" if x else "-"
     lines = []
-    for k, (_, r) in enumerate(todo[:30]):
+    for k, (_, r) in enumerate(todo):
         old, new = (r[5] if len(r) > 5 else ""), (r[6] if len(r) > 6 else "")
         verb = {"변경": f"{md(old)} → {md(new)}", "추가": f"{md(new)} 발매 추가", "삭제": f"{md(old)} 발매 빠짐"}.get(r[4], r[4])
         lines.append(f":small_orange_diamond: [{r[1]}] {r[2]} {r[3][:30]} — {verb}" + (who[k] if who else ""))
@@ -668,7 +668,6 @@ def format_changes(rows: list[list], now: _dt.datetime, test: bool = False, who:
     #   한 줄 안내 + 담당자 문의 안내 + 슬랙 링크 글자('발매 캘린더 보러가기')로.
     # 슬랙 이모지(사용자 요청 2026-10-23) — 슬랙 알림 한정. 대시보드 화면은 무신사 톤이라 이모지 금지([[CLAUDE 3-10]]).
     msg = (("[시험] " if test else "") + ":spiral_calendar_pad: 발매일이 변경되었어요!\n" + "\n".join(lines)
-           + ("" if len(todo) <= 30 else f"\n… 외 {len(todo) - 30}건")
            + "\n:speech_balloon: 자세한 사유는 담당자에게 문의 부탁드려요!"
            + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
     return msg
@@ -692,7 +691,7 @@ def send_changes(msg: str, label: str = "발매일 변경 알림", targets: list
     targets = CHG_RECIPIENTS if targets is None else targets
     for target in targets:
         try:
-            if persona.send_slack(msg, bot_token=tok, target=target, persona=mdp):
+            if alert_route.send_parts(lambda m: persona.send_slack(m, bot_token=tok, target=target, persona=mdp), msg):
                 ok += 1
         except Exception as e:
             print(f"[plan] {label} 실패({target}): {type(e).__name__}: {e}")
@@ -806,14 +805,13 @@ def format_inb(rows: list[list], test: bool = False, who: list[str] | None = Non
     """원장 행(INB_CHG_HEADER) → 슬랙 본문. 새 입고일이 발매일보다 늦으면 '예약발매 확인' 꼬리."""
     md = lambda x: f"{int(x[5:7])}/{int(x[8:10])}" if x else "-"
     lines = []
-    for k, r in enumerate(rows[:30]):
+    for k, r in enumerate(rows):
         old, new, launch = r[5], r[6], (r[7] if len(r) > 7 else "")
         tail = f" (발매 {md(launch)})" if launch else ""
         if launch and new > launch:
             tail = f" — 발매일 {md(launch)}보다 늦어요, 예약발매 확인 필요"
         lines.append(f":small_orange_diamond: [{r[1]}] {r[2]} {r[3][:30]} — {md(old)} → {md(new)}{tail}" + (who[k] if who else ""))
     return (("[시험] " if test else "") + ":package: 상품 입고 예정일이 변경되었어요!\n" + "\n".join(lines)
-            + ("" if len(rows) <= 30 else f"\n… 외 {len(rows) - 30}건")
             + "\n:speech_balloon: 자세한 사유는 담당 소싱에게 문의 부탁드려요!"
             + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
 
@@ -932,24 +930,18 @@ def format_near(rows: list[list], today: _dt.date, test: bool = False) -> str:
     by: dict[str, list[list]] = collections.defaultdict(list)
     for r in rows:
         by[r[5]].append(r)
-    body, n = [], 0
+    body = []
     for d in sorted(by):
-        if n >= 40:
-            break
         x = _dt.date.fromisoformat(d)
         body.append(f"*{x.month}/{x.day} 발매 (D-{(x - today).days})*")
         for r in sorted(by[d], key=lambda r: r[2]):
-            if n >= 40:
-                break
-            n += 1
             who = " · ".join(y for y in (f"소싱 {r[7]}" if r[7] else "", f"MD {r[9]}" if len(r) > 9 and r[9] else "") if y)
             body.append(f":small_orange_diamond: {r[2]} {r[3][:30]} — {r[6]}" + (f" ({who})" if who else ""))
-    more = f"\n… 외 {len(rows) - n}건" if len(rows) > n else ""
     # 키즈는 12/29 까지 '입고 완료' 칸을 쓴 적이 없다(397SKU 중 0) — 빼지 않고 표시를 부탁한다(사용자 12/29)
     kids = ("\n:point_right: 키즈도 콘텐츠에 전달되면 '입고 완료' 칸에 꼭 표시해 주세요. 표시가 없으면 계속 미입고로 잡혀요."
             if any(str(r[2]).startswith("MK") for r in rows) else "")
     return (("[시험] " if test else "") + ":rotating_light: 발매가 3주 안으로 다가왔는데 촬샘이 콘텐츠에 입고됐다는 표시가 없어요\n"
-            + "\n".join(body) + more
+            + "\n".join(body)
             + "\n:point_right: 아직 전달 전이면 콘텐츠마케팅에 전달해 주시고, 일정이 어려우면 발매일을 미리 조율해 주세요."
             + "\n:point_right: 이미 전달됐으면 작업의뢰 '기획시트' 촬영샘플 '입고 완료' 칸에 날짜를 적어 주세요." + kids
             + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
@@ -1077,7 +1069,7 @@ def format_shoot(rows: list[list], kind: str, test: bool = False, who: list[str]
     md = lambda x: f"{int(x[5:7])}/{int(x[8:10])}" if x else "-"
     src = lambda r: f" (소싱 {r[7]})" if len(r) > 7 and r[7] else ""
     lines = []
-    for k, r in enumerate(rows[:30]):
+    for k, r in enumerate(rows):
         tail = who[k] if who else ""
         if kind == "사전":
             d = (_dt.date.fromisoformat(r[5]) - _kst_now().date()).days
@@ -1085,7 +1077,6 @@ def format_shoot(rows: list[list], kind: str, test: bool = False, who: list[str]
             continue
         what = f"{md(r[5])} → {md(r[6])}" if kind == "변경" else f"예정 {md(r[5])}" + (f" (D+{(_kst_now().date() - _dt.date.fromisoformat(r[5])).days})" if kind == "미입고" else "")
         lines.append(f":small_orange_diamond: [{r[1]}] {r[2]} {r[3][:30]} — {what}{src(r) if not tail else ''}{tail}")
-    more = "" if len(rows) <= 30 else f"\n… 외 {len(rows) - 30}건"
     if kind == "변경":
         head, tail = ":camera: 촬샘 입고일자가 변경되었어요!", ":speech_balloon: 자세한 사유는 담당 소싱에게 문의 부탁드려요!"
     elif kind == "사전":
@@ -1097,7 +1088,7 @@ def format_shoot(rows: list[list], kind: str, test: bool = False, who: list[str]
         tail = (":point_right: 꼭 스케줄대로 들어왔는지 확인 부탁드려요!\n"
                 ":point_right: 촬샘 입고 완료된 거면 작업의뢰 '기획시트' 촬영샘플 '입고 완료' 칸에 꼭 표시해주세요!")
     # 링크 — 발매일 변경과 같은 발매 캘린더(사용자 11/17 "촬샘 알림에도 붙여")
-    return (("[시험] " if test else "") + head + "\n" + "\n".join(lines) + more + "\n" + tail
+    return (("[시험] " if test else "") + head + "\n" + "\n".join(lines) + "\n" + tail
             + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
 
 
@@ -1172,19 +1163,13 @@ def format_shoot_channel(rows: list[list], kind: str, tag, test: bool = False) -
         uniq[(r[1], r[2], r[5], r[6] if len(r) > 6 else "")] = r
     for r in uniq.values():
         groups.setdefault(tuple(alert_route._names(r[7] if len(r) > 7 else "")), []).append(r)
-    body, n = [], 0
+    body = []
     for names, rs in groups.items():
-        if n >= 30:
-            break
         body.append(" ".join(tag(x) for x in names) if names else "(소싱 미지정)")
         for r in rs:
-            if n >= 30:
-                break
-            n += 1
             what = (f"{md(r[5])} → {md(r[6])}" if kind == "변경"
                     else f"예정 {md(r[5])} (D+{(today - _dt.date.fromisoformat(r[5])).days})")
             body.append(f":small_orange_diamond: [{r[1]}] {r[2]} {r[3][:30]} — {what}")
-    more = "" if len(uniq) <= 30 else f"\n… 외 {len(uniq) - 30}건"
     if kind == "변경":
         head = ":camera: 촬샘 입고 예정일이 바뀌었어요"
         tail = ":point_right: 콘텐츠: 촬영 일정에 영향이 있으면 이 메시지 스레드에서 바로 조율해 주세요."   # 소싱 사유 요청 줄은 사용자 지시로 뺌(12/03)
@@ -1193,7 +1178,7 @@ def format_shoot_channel(rows: list[list], kind: str, tag, test: bool = False) -
         tail = (":point_right: 소싱 - 들어왔으면 작업의뢰 '기획시트' *촬영샘플 업체 수령일*에 날짜를, "
                 "일정이 바뀌었으면 *촬영샘플 입고 예정일*을 고쳐 주세요. 시트에 적으면 다음 알림부터 빠져요.")
     return (("[채널 시험 — 실제론 #커머스콘텐츠x생산팀-샘플문의] " if test else "") + head + "\n"
-            + "\n".join(body) + more + "\n" + tail)
+            + "\n".join(body) + "\n" + tail)
 
 
 def _post_channel(sheets, now: _dt.datetime, rows: list[list], kind: str) -> None:
