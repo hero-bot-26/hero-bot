@@ -144,6 +144,18 @@ def date_moves(rows: list[dict], plan: dict[str, str], prev: dict[str, tuple[str
     return out
 
 
+def fill_down(rows: list[tuple[str, str, str]]) -> list[tuple[str, str]]:
+    """(품번, 요청 일자, 요청 시간) 줄들 → 실제로 적용되는 (일자, 시간). 직접 추가한 줄은 요청의 첫 행에만 일자·시간을 적고
+    같은 품번이 이어지는 아래 줄은 빈칸으로 둔다(작성 가이드 20행) — 시트 수식과 같은 규칙으로 물려받는다."""
+    out, prev_sty, base = [], None, ("", "")
+    for sty, d, t in rows:
+        if d or sty != prev_sty:
+            base = (d, t)
+        out.append((base[0], t or base[1]))
+        prev_sty = sty
+    return out
+
+
 def deleted_by_hand(key: str, plan: dict[str, str], prev: dict[str, tuple[str, bool]]) -> bool:
     """전에 줄이 있었는데 지금 없고, 발매1 날짜도 그때 그대로 — 사람이 지운 줄."""
     old, listed = prev.get(key, ("", False))
@@ -221,17 +233,30 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
     # ④ 발매1 날짜 변경 → 요청 일자
     plan, prev = plan_dates(detail, D), _load_state(sheets)
     lines = []
+    own = [work_req.norm_date(str(r[cB]).replace(" ", "")) for r in grid]
+    eff = fill_down([(str(r[cI]).strip(), o.isoformat() if o else "", str(r[cC]).strip()) for r, o in zip(grid, own)])
     for i in used:
         r = grid[i]
-        cur = work_req.norm_date(str(r[cB]).replace(" ", ""))
-        lines.append({"i": i, "key": str(r[cK]).strip(), "date": cur.isoformat() if cur else "",
+        lines.append({"i": i, "key": str(r[cK]).strip(), "date": eff[i][0],
                       "auto": str(r[cO]).strip() == ORIGIN_AUTO,
                       "closed": "TRUE" in (str(r[cAC]).strip().upper(), str(r[cX]).strip().upper())})
     moves = date_moves(lines, plan, prev, today.isoformat())
     if len(moves) > MOVE_MAX:
         raise RuntimeError(f"[2026년] 요청 일자 변경 {len(moves)}줄 > {MOVE_MAX} — 발매1 을 잘못 읽은 것으로 보고 쓰지 않는다")
-    for i, k, a, b in moves:
-        put(i, cB, b)
+    moved = {i: b for i, _, _, b in moves}
+    # 빈칸으로 날짜를 물려받던 줄은 첫 행이 바뀌면 같이 끌려가거나 시간을 잃는다 → 그 묶음만 일자·시간을 직접 적어 둔다
+    for i in used:
+        if i in moved:
+            put(i, cB, moved[i])
+        base = i
+        while not own[base] and base and str(grid[base - 1][cI]).strip() == str(grid[base][cI]).strip():
+            base -= 1
+        if own[i] or not any(j in moved for j in range(base, i + 1)):
+            continue
+        if i not in moved and eff[i][0]:
+            put(i, cB, eff[i][0])
+        if not str(grid[i][cC]).strip() and eff[i][1]:
+            put(i, cC, eff[i][1])
     if moves:
         st["요청 일자 변경"] = [f"{k} {a}→{b}" for _, k, a, b in moves]
 

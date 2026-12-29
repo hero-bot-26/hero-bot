@@ -28,7 +28,7 @@ from pathlib import Path
 
 from soo.auth import build_services, get_credentials
 from soo.hero_ops import work_req
-from soo.hero_ops.launch_copy_auto import APP_SHEET_ID, HDR_ROW, TAB, _n
+from soo.hero_ops.launch_copy_auto import APP_SHEET_ID, HDR_ROW, TAB, _n, fill_down
 
 HERO = Path(__file__).resolve().parents[2]
 SHEET_ID = "1rRBEXqD26VXeNciGL0Hz-5c3Y9ImEyFn-GiF1Lg8veI"
@@ -62,14 +62,15 @@ def read_items(sheets) -> dict[str, dict]:
     if miss:
         raise RuntimeError(f"[2026년] 라벨 못 찾음: {miss}")
     out: dict[str, dict] = {}
-    for r in v[1:]:
-        f = {x: (str(r[J[x]]).strip() if J[x] < len(r) else "") for x in need}
-        d = _date(f["요청일자"])
+    fs = [{x: (str(r[J[x]]).strip() if J[x] < len(r) else "") for x in need} for r in v[1:]]
+    eff = fill_down([(f["품번"], f["요청일자"], f["요청시간"]) for f in fs])   # 첫 행에만 적은 일자·시간 물려받기
+    for f, (ed, et) in zip(fs, eff):
+        d = _date(ed)
         if not f["품번"] or not d or f["발매취소"].upper() == "TRUE":
             continue
         k = f["품번&컬러"] or f["품번"]
         inb = _date(f["상품입고예정일"])
-        it = {"d": d.isoformat(), "t": f["요청시간"], "g": f["제품구분"] or "기타", "s": f["품번"], "n": f["제품명"],
+        it = {"d": d.isoformat(), "t": et, "g": f["제품구분"] or "기타", "s": f["품번"], "n": f["제품명"],
               "inb": inb.isoformat() if inb else "", "pre": f["예약여부"]}
         # 같은 컬러가 두 번 발매되면(재발매) 나중 날짜가 앞으로의 일정이다
         if k not in out or it["d"] > out[k]["d"]:
