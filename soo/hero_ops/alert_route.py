@@ -75,6 +75,44 @@ ID_SEED = [
     ("김연재", "U0BEAL9NP7Y"), ("강수령", "U0BNX7AS4MN"), ("정진우", "U02CZFY1SKY"), ("김효영", "U0B4GNGCFST")]   # 온라인MD 여성(담당자매핑엔 ID 빈칸 — ASN 은 그대로, 사용자 지시 2026-11-17)
 
 
+SLACK_MAX = 3500        # 슬랙 권장 한 통 4,000자 — 넘으면 이어지는 글로 나눈다
+
+
+def split_msg(msg: str, limit: int = SLACK_MAX) -> list[str]:
+    """긴 알림을 줄 단위로 나눈다 — '외 N건'으로 줄이지 않고 전부 보낸다(사용자 지시 2026-12-29). 상품 묶음 중간은 되도록 안 자른다."""
+    lines, out = msg.split("\n"), []
+    heads = (":small_orange_diamond:", "*", "`", "<@")
+    while lines:
+        n = size = 0
+        while n < len(lines) and (n == 0 or size + len(lines[n]) + 1 <= limit):
+            size += len(lines[n]) + 1
+            n += 1
+        if n < len(lines):
+            cut = next((k for k in range(n, max(n // 2, 1), -1) if lines[k].startswith(heads)), n)
+            # 묶음 제목(날짜·소싱 태그)만 앞 글 끝에 남지 않게
+            while cut > 1 and lines[cut - 1].startswith(("<@", "*")) and not lines[cut].startswith(("<@", "*")):
+                cut -= 1
+            n = cut
+        out.append("\n".join(lines[:n]))
+        lines = lines[n:]
+    return out
+
+
+def send_parts(send, msg: str):
+    """send(글) 을 순서대로. 첫 통이 나갔으면 성공으로 본다 — 뒤가 실패해도 다음 실행에 앞 통을 또 보내지 않게(로그로 남긴다)."""
+    first, parts = None, split_msg(msg)
+    for k, p in enumerate(parts):
+        ok = send(p)
+        if k == 0:
+            first = ok
+            if not ok:
+                return ok
+        elif not ok:
+            print(f"::warning::[route] 이어지는 글 {k + 1}/{len(parts)} 발송 실패")
+            break
+    return first
+
+
 def _names(v) -> list[str]:
     from soo.hero_ops.asn_notify import _names as n
     return n(v)
