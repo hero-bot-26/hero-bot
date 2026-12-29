@@ -126,6 +126,18 @@ def check_freshness(sheets, sheet_id, as_of, tabs=None):
     라벨을 못 읽거나 날짜가 없으면 판단 보류(신선한 것으로 간주) — 새 탭·포맷 변경에 과민반응 방지."""
     import datetime as _dt
     want = {t: o for t, o in (tabs or FRESH_TABS).items()}
+    if sheet_id == SALES_SHEET_ID:               # 실적 = Databricks 직접 추출본(2026-12-29~)
+        from soo.hero_ops import sales_direct
+        idx = sales_direct.index()
+        base = _dt.datetime.strptime(as_of, "%Y%m%d")
+        bad = []
+        for tab, off in want.items():
+            want_end = (base + _dt.timedelta(days=off)).strftime("%Y%m%d")
+            m = _ASOF_RE.search((idx.get(tab) or {}).get("label", ""))
+            got = m.group(1) if m else "없음"     # 파일·라벨이 없으면 '신선'이 아니라 '없음' = 불일치
+            if got != want_end:
+                bad.append(f"{tab} {got}(기대 {want_end})")
+        return (not bad), bad
     try:
         res = sheets.spreadsheets().values().batchGet(
             spreadsheetId=sheet_id, ranges=[f"'{t}'!A1" for t in want]).execute()
@@ -147,10 +159,16 @@ def check_freshness(sheets, sheet_id, as_of, tabs=None):
 
 
 def read_tab(sheets, sheet_id, tab, max_row=200000):
-    res = sheets.spreadsheets().values().get(
-        spreadsheetId=sheet_id, range=f"'{tab}'!A2:AB{max_row}",
-        valueRenderOption="UNFORMATTED_VALUE").execute()
-    vals = res.get("values", [])
+    if sheet_id == SALES_SHEET_ID:               # 실적 = Databricks 직접 추출본(시트를 거치지 않는다)
+        from soo.hero_ops import sales_direct
+        vals = sales_direct.values(tab)
+        if max_row < 200000:
+            vals = vals[:max_row - 1]            # 시트 2행(헤더)부터 max_row 행까지와 같은 범위
+    else:
+        res = sheets.spreadsheets().values().get(
+            spreadsheetId=sheet_id, range=f"'{tab}'!A2:AB{max_row}",
+            valueRenderOption="UNFORMATTED_VALUE").execute()
+        vals = res.get("values", [])
     if not vals:
         return []
     header = [str(h).strip() for h in vals[0]]
