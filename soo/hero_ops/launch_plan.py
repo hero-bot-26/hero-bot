@@ -874,6 +874,7 @@ SHOOT_MISS_MAX_DAYS = 3   # 미입고는 D+3 까지 매일, 최대 3회(사용�
 SHOOT_MISS_MONDAY_DAYS = SHOOT_MISS_MAX_DAYS + 2   # 토·일엔 미입고를 안 보내고, 그 이틀에 걸린 건은 월요일에 한 통으로(사용자 지시 2026-11-23)
 SHOOT_NEAR_KIND = "발매임박"  # ④ 발매 D-21 이내인데 콘텐츠 입고 완료 없음(사용자 지시 2026-12-29)
 SHOOT_NEAR_DAYS = 21
+SHOOT_NEAR_GAP = 7           # 촬샘 예정일이 발매 7일 전보다 늦으면 예정일 전이라도 알린다
 SHOOT_NEAR_MAX = 120        # 실측 약 24품번(12/29)
 SHOOT_NEAR_LIVE = False      # ★첫 발송은 수영님 DM 만(사용자 지시 2026-12-29) — 담당자 발송은 사용자 OK 후 True
 SHOOT_REMIND_DAYS = 7     # 예정일 D-7 이내 진입 시 사전 독촉(사용자 지시 2026-11-13)
@@ -915,6 +916,9 @@ def near_items(plans: list[dict], today: _dt.date) -> dict[tuple, dict]:
         sk = p.get("shoot_skus") or []
         miss = [r for done, r in sk if not done]
         ds = sorted(x for x in (work_req.norm_date(r) for r in miss) if x)
+        sp = p.get("shoot_plan")
+        if not ds and sp and today <= sp <= d - _dt.timedelta(days=SHOOT_NEAR_GAP):
+            continue                          # 예정일이 아직 안 지났고 발매까지 여유도 있다 — 예정일이 지나면 그때 잡힌다
         cnt = f"{len(miss)}/{len(sk)}컬러 입고 표시 없음" if sk else "기획시트에 줄 없음"
         st = (f"업체 수령 {ds[-1].month}/{ds[-1].day}, 콘텐츠 전달 확인 필요" if ds and len(ds) == len(miss)
               else f"일부만 업체 수령({len(ds)}/{len(miss)})" if ds
@@ -942,10 +946,13 @@ def format_near(rows: list[list], today: _dt.date, test: bool = False) -> str:
             who = " · ".join(y for y in (f"소싱 {r[7]}" if r[7] else "", f"MD {r[9]}" if len(r) > 9 and r[9] else "") if y)
             body.append(f":small_orange_diamond: {r[2]} {r[3][:30]} — {r[6]}" + (f" ({who})" if who else ""))
     more = f"\n… 외 {len(rows) - n}건" if len(rows) > n else ""
+    # 키즈는 12/29 까지 '입고 완료' 칸을 쓴 적이 없다(397SKU 중 0) — 빼지 않고 표시를 부탁한다(사용자 12/29)
+    kids = ("\n:point_right: 키즈도 콘텐츠에 전달되면 '입고 완료' 칸에 꼭 표시해 주세요. 표시가 없으면 계속 미입고로 잡혀요."
+            if any(str(r[2]).startswith("MK") for r in rows) else "")
     return (("[시험] " if test else "") + ":rotating_light: 발매가 3주 안으로 다가왔는데 촬샘이 콘텐츠에 입고됐다는 표시가 없어요\n"
             + "\n".join(body) + more
             + "\n:point_right: 아직 전달 전이면 콘텐츠마케팅에 전달해 주시고, 일정이 어려우면 발매일을 미리 조율해 주세요."
-            + "\n:point_right: 이미 전달됐으면 작업의뢰 '기획시트' 촬영샘플 '입고 완료' 칸에 날짜를 적어 주세요."
+            + "\n:point_right: 이미 전달됐으면 작업의뢰 '기획시트' 촬영샘플 '입고 완료' 칸에 날짜를 적어 주세요." + kids
             + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
 
 
