@@ -874,7 +874,8 @@ SHOOT_NEAR_KIND = "발매임박"  # ④ 발매 D-21 이내인데 콘텐츠 입�
 SHOOT_NEAR_DAYS = 21
 SHOOT_NEAR_GAP = 7           # 촬샘 예정일이 발매 7일 전보다 늦으면 예정일 전이라도 알린다
 SHOOT_NEAR_MAX = 120        # 실측 약 24품번(12/29)
-SHOOT_NEAR_LIVE = False      # ★첫 발송은 수영님 DM 만(사용자 지시 2026-12-29) — 담당자 발송은 사용자 OK 후 True
+SHOOT_NEAR_LIVE = True       # 사용자 승인 2026-12-29 — 개인 DM 없이 SHOOT_CHANNEL 에만, 소싱·기획MD 태그
+SHOOT_NEAR_SINCE = "2026-12-30"   # 이 날 08시부터 채널 게시(그 전 실행은 수영님 DM 시험 그대로)
 SHOOT_REMIND_DAYS = 7     # 예정일 D-7 이내 진입 시 사전 독촉(사용자 지시 2026-11-13)
 # ★수신 라우팅·LIVE 스위치는 alert_route(ALERT_LIVE · ROUTES) — 네 알림이 한 스위치를 쓴다(2026-11-17)
 
@@ -925,8 +926,8 @@ def near_items(plans: list[dict], today: _dt.date) -> dict[tuple, dict]:
     return out
 
 
-def format_near(rows: list[list], today: _dt.date, test: bool = False) -> str:
-    """발매일별로 묶어 한 통. 상태(G열)는 감지 때 글자."""
+def format_near(rows: list[list], today: _dt.date, test: bool = False, tags=None) -> str:
+    """발매일별로 묶어 한 통. 상태(G열)는 감지 때 글자. tags(행) → 태그 줄이면 같은 담당끼리 태그를 한 번만 적는다(채널용)."""
     by: dict[str, list[list]] = collections.defaultdict(list)
     for r in rows:
         by[r[5]].append(r)
@@ -934,7 +935,14 @@ def format_near(rows: list[list], today: _dt.date, test: bool = False) -> str:
     for d in sorted(by):
         x = _dt.date.fromisoformat(d)
         body.append(f"*{x.month}/{x.day} 발매 (D-{(x - today).days})*")
-        for r in sorted(by[d], key=lambda r: r[2]):
+        last = None
+        for r in sorted(by[d], key=lambda r: (tags(r) if tags else "", r[2])):
+            if tags:
+                if tags(r) != last:
+                    last = tags(r)
+                    body.append(last)
+                body.append(f":small_orange_diamond: [{r[1]}] {r[2]} {r[3][:30]} — {r[6]}")
+                continue
             who = " · ".join(y for y in (f"소싱 {r[7]}" if r[7] else "", f"MD {r[9]}" if len(r) > 9 and r[9] else "") if y)
             body.append(f":small_orange_diamond: {r[2]} {r[3][:30]} — {r[6]}" + (f" ({who})" if who else ""))
     # 키즈는 12/29 까지 '입고 완료' 칸을 쓴 적이 없다(397SKU 중 0) — 빼지 않고 표시를 부탁한다(사용자 12/29)
@@ -947,11 +955,25 @@ def format_near(rows: list[list], today: _dt.date, test: bool = False) -> str:
             + "\n:point_right: <https://hero-master-app.vercel.app/ops?tab=cal|발매 캘린더 보러가기>")
 
 
+def _near_tags(router, r: list) -> str:
+    """'<@U…> (소싱) · <@U…> (MD)' — Slack ID 가 없으면 '@이름'. PLM 에 MD 가 없으면 기획시트 MD(원장 J열)."""
+    o = router.owners.setdefault(r[2], {})
+    if not o.get("md"):
+        o["md"] = r[9]
+    who = [(role, n, sid) for role, n, sid in router.who("shoot_near", *_ctx_of(r)) if n]
+    out = [" ".join(f"<@{sid}>" if sid else f"@{n}(ID 없음)" for x, n, sid in who if x == role) + f" ({ko})"
+           for role, ko in (("sc", "소싱"), ("md", "MD")) if any(x == role for x, _, _ in who)]
+    return " · ".join(out) or "(담당 미지정)"
+
+
 def _notify_near(sheets, now: _dt.datetime, rows: list[list], col: str, near: dict[tuple, dict]) -> None:
-    """'발매임박' 발송. SHOOT_NEAR_LIVE=False 면 수영님 DM 한 통만, 원장 'TEST …'. LIVE 로 바꾸면 아직 미입고인 TEST 건도 담당자에게 나간다."""
+    """'발매임박' 발송 — 샘플문의 채널 한 곳(사용자 지시 2026-12-29, 개인 DM 없음). SINCE 전이면 수영님 DM 시험, 원장 'TEST …'.
+    LIVE 가 되면 TEST 로 보낸 건 중 아직 미입고인 것도 채널에 한 번 나간다."""
+    live = SHOOT_NEAR_LIVE and now.date().isoformat() >= SHOOT_NEAR_SINCE
+
     def due(r):
         n = (r[8] if len(r) > 8 else "").strip()
-        return (not n or (SHOOT_NEAR_LIVE and n.startswith("TEST"))) and (r[1], r[2], r[5]) in near
+        return (not n or (live and n.startswith("TEST"))) and (r[1], r[2], r[5]) in near
 
     todo = [(i, list(r) + [""] * (len(SHOOT_HEADER) - len(r))) for i, r in enumerate(rows)
             if len(r) >= 6 and r[4] == SHOOT_NEAR_KIND and due(r)]
@@ -959,25 +981,19 @@ def _notify_near(sheets, now: _dt.datetime, rows: list[list], col: str, near: di
         return
     for _, r in todo:
         r[6] = near[(r[1], r[2], r[5])]["state"]      # 보내는 시점의 상태로
-    fmt = lambda rs, who=None: format_near(rs, now.date(), test=not SHOOT_NEAR_LIVE)
-    if SHOOT_NEAR_LIVE:
+    tags = None
+    if live:
         router = _router(sheets)
-        for _, r in todo:                             # PLM 에 MD 가 없으면 기획시트 MD(원장 J열)로 보낸다
-            o = router.owners.setdefault(r[2], {})
-            if not o.get("md"):
-                o["md"] = r[9]
-        ok = alert_route.deliver(todo, "shoot_near", _ctx_of, router, fmt,
-                                 lambda m, lb, t: send_changes(m, label=lb, targets=t), "촬샘 발매임박 알림")
-    else:
-        ok = {i for i, _ in todo} if send_changes(fmt([r for _, r in todo]), label="촬샘 발매임박 알림[TEST]",
-                                                  targets=alert_route.STRATEGY_DM) else set()
-    if not ok:
+        tags = lambda r: _near_tags(router, r)
+    msg = format_near([r for _, r in todo], now.date(), test=not live, tags=tags)
+    if not send_changes(msg, label="촬샘 발매임박 " + ("채널" if live else "알림[TEST]"),
+                        targets=[SHOOT_CHANNEL] if live else alert_route.STRATEGY_DM):
         print(f"[shoot] 촬샘 발매임박 알림 미발송 {len(todo)}건 — 원장에 '보냄' 표시 안 함")
         return
-    tag = ("LIVE " if SHOOT_NEAR_LIVE else "TEST ") + now.strftime("%Y-%m-%d %H:%M")
+    tag = ("LIVE " if live else "TEST ") + now.strftime("%Y-%m-%d %H:%M")
     sheets.spreadsheets().values().batchUpdate(spreadsheetId=APP_SHEET_ID, body={"valueInputOption": "RAW", "data": [
-        {"range": f"'{SHOOT_TAB}'!{col}{i + 2}", "values": [[tag]]} for i in sorted(ok)]}).execute()
-    print(f"[shoot] 촬샘 발매임박 알림 {len(ok)}/{len(todo)}건 발송({tag.split()[0]})")
+        {"range": f"'{SHOOT_TAB}'!{col}{i + 2}", "values": [[tag]]} for i, _ in todo]}).execute()
+    print(f"[shoot] 촬샘 발매임박 알림 {len(todo)}건 발송({tag.split()[0]})")
 
 
 def shoot_events(plans: list[dict], snap_rows: list[list] | None, ledger: list[list] | None,
