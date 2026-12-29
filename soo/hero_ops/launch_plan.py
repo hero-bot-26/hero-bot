@@ -919,12 +919,11 @@ def near_items(plans: list[dict], today: _dt.date) -> dict[tuple, dict]:
         sp = p.get("shoot_plan")
         if not ds and sp and today <= sp <= d - _dt.timedelta(days=SHOOT_NEAR_GAP):
             continue                          # 예정일이 아직 안 지났고 발매까지 여유도 있다 — 예정일이 지나면 그때 잡힌다
-        cnt = f"{len(miss)}/{len(sk)}컬러 입고 표시 없음" if sk else "기획시트에 줄 없음"
-        st = (f"업체 수령 {ds[-1].month}/{ds[-1].day}, 콘텐츠 전달 확인 필요" if ds and len(ds) == len(miss)
+        st = (f"업체 수령 {ds[-1].month}/{ds[-1].day}" if ds and len(ds) == len(miss)
               else f"일부만 업체 수령({len(ds)}/{len(miss)})" if ds
               else f"예정 {p['shoot_plan'].month}/{p['shoot_plan'].day}" if p.get("shoot_plan") else "예정일도 빈칸")
         out.setdefault((p["season"], p["style"], d.isoformat()),
-                       {"name": p["name"], "src": p.get("sourcing", ""), "md": p.get("shoot_md", ""), "state": f"{cnt} · {st}"})
+                       {"name": p["name"], "src": p.get("sourcing", ""), "md": p.get("shoot_md", ""), "state": st if sk else f"기획시트에 줄 없음 · {st}"})
     return out
 
 
