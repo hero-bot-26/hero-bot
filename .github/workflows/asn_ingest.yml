@@ -190,7 +190,7 @@ jobs:
       # [2026년] 탭이 이 두 탭을 XLOOKUP 한다. 변화 없으면 쓰지 않는다(멱등). 원천 행수 미달이면 예외.
       - name: 발매 예정 리스트 RAW 동기화
         id: rawsync
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' }}   # ASN 수집이 실패해도 돈다(구글시트만 읽는다)
         continue-on-error: true
         env:
           GOOGLE_SA_JSON:           ${{ secrets.GOOGLE_SA_JSON }}
@@ -199,7 +199,7 @@ jobs:
         run: python -m soo.hero_ops.launch_raw_sync --apply
 
       - name: 발매 예정 리스트 RAW 동기화 실패 알림
-        if: ${{ steps.rawsync.outcome == 'failure' }}
+        if: ${{ !cancelled() && steps.rawsync.outcome == 'failure' }}
         continue-on-error: true
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -213,7 +213,7 @@ jobs:
       # ★반드시 RAW 동기화 **뒤** — 그 스텝이 발매1 날짜 변경을 [2026년] 요청 일자에 먼저 반영한다.
       - name: 차주 발매 리스트 슬랙
         id: lweek
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' }}   # ASN 수집이 실패해도 돈다(구글시트만 읽는다)
         continue-on-error: true
         env:
           GOOGLE_SA_JSON:           ${{ secrets.GOOGLE_SA_JSON }}
@@ -223,7 +223,7 @@ jobs:
         run: python -m soo.hero_ops.launch_week --apply
 
       - name: 차주 발매 리스트 실패 알림
-        if: ${{ steps.lweek.outcome == 'failure' }}
+        if: ${{ !cancelled() && steps.lweek.outcome == 'failure' }}
         continue-on-error: true
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
