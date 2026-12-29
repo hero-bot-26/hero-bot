@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 
 from soo.auth import build_services, get_credentials
-from soo.hero_ops import source_registry, work_req
+from soo.hero_ops import launch_sources, work_req
 
 HERO = Path(__file__).resolve().parents[2]
 SHEET_ID = "1HLvSXgB-wqjl8QIyZf9tDEp__q9HIQTlEtO6fHj7LSI"      # 발매 예정 리스트(원본, 리테일 상품운영)
@@ -44,7 +44,7 @@ SYN = {"상품명": ("상품명", "스타일명"), "입고예정일": "예정일
        "테마": ("테마", "히어로"), "히어로": ("히어로", "히어로핵심상품")}   # 26FW 발매1 은 테마 자리에 히어로(MAIN/SUB)
 VALUE_FIX = {"예약여부": {"예발": "예약"}}   # 기존 탭 표기(예약 109칸) 유지 — [2026년] 수식은 둘 다 받는다
 STYLE_RE = re.compile(r"[A-Z0-9]{9}")
-MIN_ROWS = {"발매1": 500, "기획": 1000}
+MIN_ROWS = {"발매1": 1, "기획": 1}      # 새 시즌은 몇 줄부터 시작한다 — 반쯤 읽힘은 직전 줄 수의 절반 미만으로 잡는다(launch_sources)
 BACKUP_DIR = HERO / "backups"
 
 
@@ -109,7 +109,7 @@ def _hdr_row(grid, must: tuple[str, ...], within: int = 15) -> int:
 
 def build_plan_rows(grids: dict, target_hdr: list[str]) -> tuple[list[list[str]], dict]:
     rows, info = [], {}
-    for season in ("26FW", "27SS"):
+    for season in launch_sources.seasons_of(grids):
         g = grids[(season, "발매1")]
         hi = _hdr_row(g, ("발매일", "스타일넘버"))
         m = col_map(target_hdr, g[hi])
@@ -147,7 +147,7 @@ def gender_map(grids: dict) -> dict[str, str]:
     """품번 → 기획시트 '판매 성별'(컬러 줄 다수결). 발매1 '성별구분'은 구분='제품'일 때만 이 열을 끌어온다 — 원천은 기획시트."""
     cnt: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     home: set[str] = set()
-    for season in ("26FW", "27SS"):
+    for season in launch_sources.seasons_of(grids):
         g = grids[(season, "기획")]
         hi = _hdr_row(g, ("신품번 + SKU", "DS", "MD", "SC"))
         sk = next(i for i, x in enumerate(g[hi]) if _n(x) == "신품번+SKU")
@@ -203,7 +203,7 @@ def build_detail_rows(grids: dict, season_of: dict | None = None) -> tuple[list[
     gm = gender_map(grids)
     today = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).date()
     rows, info = [], {}
-    for season in ("26FW", "27SS"):
+    for season in launch_sources.seasons_of(grids):
         g = grids[(season, "발매1")]
         hi = _hdr_row(g, ("발매일", "스타일넘버"))
         pos = collections.defaultdict(list)
@@ -290,7 +290,7 @@ def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None
             st["시즌 겹침(캐리오버)"] += 1
             up = [(min(x for x in (d(r[plan_j]) for r in rs) if x and x >= today - _dt.timedelta(days=14)), s)
                   for s, rs in seasons.items() if any((x := d(r[plan_j])) and x >= today - _dt.timedelta(days=14) for r in rs)]
-            season = min(up)[1] if up else sorted(seasons)[-1]
+            season = min(up)[1] if up else max(seasons, key=launch_sources.season_key)
         else:
             season = next(iter(seasons))
         if seasons_out is not None:
@@ -337,13 +337,14 @@ def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None
 
 def build_sku_rows(grids: dict, target_hdr: list[str]) -> tuple[list[list[str]], dict]:
     rows, info = [], {}
-    for season in ("26FW", "27SS"):
+    for season in launch_sources.seasons_of(grids):
         g = grids[(season, "기획")]
         hi = _hdr_row(g, ("신품번 + SKU", "DS", "MD", "SC"))
         hdr = list(g[hi])
         sk = next(i for i, x in enumerate(hdr) if _n(x) == "신품번+SKU")
-        if not _n(hdr[sk - 1]):                           # 27SS 는 신품번 열 라벨이 비어 있다 — 바로 왼쪽 열
-            hdr[sk - 1] = "신품번"
+        # 키 바로 왼쪽 = 품번(값으로 확인된다: 아래 STYLE_RE·startswith). 라벨은 믿지 않는다 — 27SS 는 빈칸이었다가 12월에
+        #   '품번'으로 바뀌고 오른쪽 끝(GF)에 다른 '신품번' 열이 생겨, 거기를 읽고 1,327칸이 비어 갱신이 멈춰 있었다(12/29).
+        hdr[sk - 1] = "신품번"
         hdr = [""] * (sk - 1) + hdr[sk - 1:]               # 신품번 왼쪽 열(26FW '팀 구분' 중복 등)은 매핑에서 뺀다
         m = col_map(target_hdr, hdr)
         n = 0
@@ -460,19 +461,35 @@ def sync_tab(sheets, sheet_id: str, tab: str, hdr_row: int, data_row: int, new_r
     return st
 
 
+def check_season(season: str, plan: list[list[str]], sku: list[list[str]]) -> tuple[int, int, bool]:
+    """작업의뢰가 읽을 수 있는 모양인지 → (발매1 줄 수, 기획시트 줄 수, 발매1 에 컬러가 있는지). 아니면 사람이 읽을 ValueError."""
+    try:
+        hi = _hdr_row(plan, ("발매일", "스타일넘버"))
+    except ValueError:
+        raise ValueError("발매1 머리글(발매일, 스타일넘버)을 못 찾음") from None
+    try:
+        hk = _hdr_row(sku, ("신품번 + SKU", "DS", "MD", "SC"))
+    except ValueError:
+        raise ValueError("기획시트 머리글(신품번 + SKU, DS, MD, SC)을 못 찾음") from None
+    h = [_n(x) for x in plan[hi]]
+    sj, cj = h.index("스타일넘버"), (h.index("품번-컬러") if "품번-컬러" in h else None)
+    rows = [r for r in plan[hi + 1:] if sj < len(r) and STYLE_RE.fullmatch(str(r[sj]).strip())]
+    kj = [_n(x) for x in sku[hk]].index("신품번+SKU")
+    n2 = sum(kj < len(r) and bool(STYLE_RE.fullmatch(str(r[kj - 1]).strip())) for r in sku[hk + 1:])
+    if not rows or not n2:
+        raise ValueError("발매1 또는 기획시트에 아직 상품이 없음")
+    return len(rows), n2, cj is not None and any(cj < len(r) and str(r[cj]).strip() for r in rows)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args()
     svc = build_services(get_credentials(HERO / "credentials.json", HERO / "token.json"))
     sh, dr = svc["sheets"], svc["drive"]
-    reg = source_registry.load_registry(sh)
-    grids = {}
-    for key in [k for k in source_registry.DEFAULTS if k.startswith("launch_")]:
-        src = source_registry.resolve(key, reg)
-        season = key.split("_", 1)[1].upper()
-        grids[(season, "발매1")] = work_req.load_grid(sh, dr, src["id"], src.get("tab") or "발매1")
-        grids[(season, "기획")] = work_req.load_grid(sh, dr, src["id"], work_req.TAB)
+    # 시즌·파일은 이관본 '기존 대비 변경점' 탭의 표에서(콘텐츠팀이 시즌마다 링크를 넣는다)
+    from soo.hero_ops.launch_copy_auto import APP_SHEET_ID
+    grids, src_bad = launch_sources.load(sh, dr, COPY_ID, APP_SHEET_ID, check_season, a.apply)
     fails = []
     for sid, name in TARGETS:            # 원본·이관본을 같은 원천 읽기로 — 이관본 실패가 원본을 막지 않게 따로 잡는다
         try:
@@ -480,6 +497,8 @@ def main() -> None:
         except Exception as e:           # noqa: BLE001 — 끝에서 다시 올린다
             print(f"[raw] [{name}] 실패: {type(e).__name__}: {e}")
             fails.append(name)
+    if src_bad:                          # 정상 시즌은 다 반영한 뒤에 알린다(워크플로 실패 알림)
+        fails += [f"시즌 링크 — {x}" for x in src_bad]
     if fails:
         raise SystemExit(f"[raw] 실패한 대상: {fails}")
 
@@ -493,9 +512,12 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
     krow, kinfo = build_sku_rows(grids, kh)
     print(f"[raw] [{name}] 발매1 열 매핑:", json.dumps(pinfo, ensure_ascii=False))
     print(f"[raw] [{name}] 기획시트 매핑 안 된 열:", json.dumps(kinfo, ensure_ascii=False))
+    held: list[str] = []
     for tab, hr, dr_, rows, key, tag in ((plan_tab, PLAN_HDR, PLAN_DATA, prow, "스타일넘버", "plan"),
                                          (sku_tab, SKU_HDR, SKU_DATA, krow, "신품번 + SKU", "sku")):
         st = sync_tab(sh, sid, tab, hr, dr_, rows, key, apply, tag)
+        if st.get("skip", "").startswith("원천 불안정"):
+            held.append(f"{tab} {st['skip']}")
         print(f"[raw] [{name}] {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
     ids = {s["properties"]["sheetId"] for s in sh.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties.sheetId").execute()["sheets"]}
     if sid == COPY_ID and DETAIL_TAB[0] not in ids:      # 이관본엔 반드시 있다 — 조용히 건너뛰지 않는다
@@ -510,6 +532,9 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool) -> None:
             now = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) + _dt.timedelta(hours=9)
             st = launch_copy_auto.run(sh, sid, drow, [c[0] for c in DETAIL_COLS], grids, gender_map(grids), apply, now)
             print(f"[raw] [{name}] [2026년] 자동화 {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
+    # 일시적이면 다음 시간에 풀린다 — 계속 멈춰 있는 것을 조용히 두지 않게 하루 한 번(11시)만 실패로 알린다
+    if held and (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).hour == 11:
+        raise RuntimeError("갱신이 멈춘 탭: " + " / ".join(held))
 
 
 if __name__ == "__main__":

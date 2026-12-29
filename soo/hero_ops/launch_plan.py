@@ -248,11 +248,23 @@ def build(sheets, drive, today: _dt.date) -> tuple[list[list], collections.Count
     reg = source_registry.load_registry(sheets)
     plans: list[dict] = []
     all_skus: dict[str, list[tuple]] = {}
-    for key in [k for k in source_registry.DEFAULTS if k.startswith("launch_")]:
-        src = source_registry.resolve(key, reg)
-        season = key.split("_", 1)[1].upper()
-        grid = work_req.load_grid(sheets, drive, src["id"], src.get("tab") or "발매1")
-        rows = parse_launch(grid, season)
+    # 시즌 = 기본 시즌 ∪ 이관본 시즌 표(launch_raw_sync 가 확인을 마친 파일만 `_OPS_LAUNCH_SRC` 에 남긴다)
+    from soo.hero_ops import launch_sources
+    base = {k.split("_", 1)[1].upper(): source_registry.resolve(k, reg) for k in source_registry.DEFAULTS if k.startswith("launch_")}
+    sheet_src = launch_sources.load_state(sheets, APP_SHEET_ID)
+    for season in sorted({*base, *sheet_src}, key=launch_sources.season_key):
+        src = {**base.get(season, {}), **({"id": sheet_src[season][0]} if season in sheet_src else {})}
+        try:
+            grid = work_req.load_grid(sheets, drive, src["id"], src.get("tab") or "발매1")
+            rows = parse_launch(grid, season)
+        except Exception as e:
+            if season in base:
+                raise
+            print(f"::warning::[launch] 새 시즌 {season} 을 못 읽어 건너뜀: {type(e).__name__}: {e}")
+            continue
+        if season not in base and len(rows) < MIN_ROWS:
+            print(f"[launch] 새 시즌 {season} 발매1 {len(rows)}행 — 아직 적어서 대시보드엔 안 싣는다")
+            continue
         if len(rows) < MIN_ROWS:
             raise RuntimeError(f"[{season}] 발매1 {len(rows)}행 < {MIN_ROWS} — 탭을 반쯤 읽은 것으로 보고 쓰지 않는다")
         # 촬샘 완료 = 같은 파일 '기획시트'. 실패하면 이 시즌은 미입고·독촉 판정만 쉰다(발매1 빈칸으로 되돌아가면 오알림).
