@@ -1,16 +1,16 @@
 """차주·금일 발매 예정 리스트 — 매주 목요일/발매 당일 슬랙 스레드 + 그 뒤 바뀐 일정은 차주 스레드에 댓글 (2026-12-29).
 
 왜 있나 (양도원님 12/23 문의 · 사용자 12/29 지시)
-  콘텐츠가 매주 [2026년] 탭을 캡처해 '차주 발매 예정 리스트' 스레드를 만들고, 유관부서가 거기서 일정 변경을 확인했다.
+  콘텐츠가 매주 [발매 요청] 탭을 캡처해 '차주 발매 예정 리스트' 스레드를 만들고, 유관부서가 거기서 일정 변경을 확인했다.
   올린 뒤에도 일정이 계속 바뀌어 그 대응까지 전부 수기였다 → 올리기와 '변경 댓글' 둘 다 봇이 한다.
 
-흐름 (매시 CI, launch_raw_sync **뒤** — 그 스텝이 발매1 날짜 변경을 [2026년] 요청 일자에 먼저 반영한다)
+흐름 (매시 CI, launch_raw_sync **뒤** — 그 스텝이 발매1 날짜 변경을 [발매 요청] 요청 일자에 먼저 반영한다)
   ⓪ 발매가 있는 날 09시 이후 첫 실행(16시까지): 그날 발매분을 같은 모양으로 올린다(원장 키 day|날짜|받는 곳).
   ① 목요일 09시(KST) 이후 첫 실행: 다음 주(월~일) 발매분을 본문(날짜·시간별 SKU 수) + 댓글(제품 구분별 표)로 올린다.
      목요일 실행이 빠지면 그 주 일요일까지 다음 실행이 대신한다. 원장(주차×받는 곳)으로 한 번만.
-  ② 08~20시: 올린 주가 끝날 때까지 올릴 때의 목록과 지금 [2026년] 을 비교해 날짜·시간 변경, 빠짐, 추가를 스레드에 댓글로 단다.
+  ② 08~20시: 올린 주가 끝날 때까지 올릴 때의 목록과 지금 [발매 요청] 을 비교해 날짜·시간 변경, 빠짐, 추가를 스레드에 댓글로 단다.
      빈 요청 시간이 채워진 것은 변경으로 안 본다(콘텐츠가 매주 하는 정상 입력).
-원천 = 이관본 [2026년] 탭(COPY_ID). 열은 4행 라벨로 찾는다.
+원천 = 이관본 [발매 요청] 탭(COPY_ID). 열은 4행 라벨로 찾는다.
 ★TARGET 은 지금 수영님 DM. 채널로 바꾸면 원장 키가 달라져 새 채널에 새로 나간다(DM 시험이 실발송을 막지 않는다).
 
 사용법
@@ -30,7 +30,7 @@ from pathlib import Path
 
 from soo.auth import build_services, get_credentials
 from soo.hero_ops import work_req
-from soo.hero_ops.launch_copy_auto import APP_SHEET_ID, HDR_ROW, TAB, _n, fill_down
+from soo.hero_ops.launch_copy_auto import APP_SHEET_ID, HDR_ROW, _n, fill_down, req_tab
 
 HERO = Path(__file__).resolve().parents[2]
 SHEET_ID = "1rRBEXqD26VXeNciGL0Hz-5c3Y9ImEyFn-GiF1Lg8veI"
@@ -57,13 +57,14 @@ def _date(x: str) -> _dt.date | None:
 
 
 def read_items(sheets) -> dict[str, dict]:
-    """[2026년] → 품번&컬러(없으면 품번#행) → {d, t, g, s, n, inb, pre}. 발매 취소 줄은 뺀다."""
-    v = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB}'!A{HDR_ROW}:CZ").execute().get("values", [])
+    """[발매 요청] → 품번&컬러(없으면 품번#행) → {d, t, g, s, n, inb, pre}. 발매 취소 줄은 뺀다."""
+    tab = req_tab(sheets, SHEET_ID)["title"].replace("'", "''")
+    v = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{tab}'!A{HDR_ROW}:CZ").execute().get("values", [])
     J = {_n(x): j for j, x in reversed(list(enumerate(v[0])))}
     need = ["요청일자", "요청시간", "제품구분", "품번", "품번&컬러", "제품명", "상품입고예정일", "예약여부", "발매취소"]
     miss = [x for x in need if x not in J]
     if miss:
-        raise RuntimeError(f"[2026년] 라벨 못 찾음: {miss}")
+        raise RuntimeError(f"[발매 요청] 라벨 못 찾음: {miss}")
     out: dict[str, dict] = {}
     fs = [{x: (str(r[J[x]]).strip() if J[x] < len(r) else "") for x in need} for r in v[1:]]
     eff = fill_down([(f["품번"], f["요청일자"], f["요청시간"]) for f in fs])   # 첫 행에만 적은 일자·시간 물려받기
@@ -79,7 +80,7 @@ def read_items(sheets) -> dict[str, dict]:
         if k not in out or it["d"] > out[k]["d"]:
             out[k] = it
     if len(out) < MIN_ROWS:
-        raise RuntimeError(f"[2026년] 읽은 줄 {len(out)} < {MIN_ROWS} — 반쯤 읽은 것으로 보고 멈춘다")
+        raise RuntimeError(f"[발매 요청] 읽은 줄 {len(out)} < {MIN_ROWS} — 반쯤 읽은 것으로 보고 멈춘다")
     return out
 
 

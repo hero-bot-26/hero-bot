@@ -1,6 +1,6 @@
 """발매 예정 리스트(콘텐츠·리테일 상품운영 발매 관리 시트)의 RAW 탭 두 개를 작업의뢰에서 자동으로 채운다.
 
-배경(사용자·양도원님 확인 2026-12-03): '[2026년]' 탭은 품번만 넣으면 입고 예정일·제품명·담당자 등을 RAW 탭에서
+배경(사용자·양도원님 확인 2026-12-03): '[발매 요청]' 탭은 품번만 넣으면 입고 예정일·제품명·담당자 등을 RAW 탭에서
 XLOOKUP 으로 끌어온다. RAW 탭은 운영이 처음 한 번 값으로 붙여넣고, 이후 일정이 바뀔 때마다 **콘텐츠가 손으로 한 칸씩**
 고쳐 왔다 → 11/27·12/2 발매일 변경이 빠진 채 멈춰 있었고 27SS 는 25줄뿐이었다.
 
@@ -10,7 +10,7 @@ XLOOKUP 으로 끌어온다. RAW 탭은 운영이 처음 한 번 값으로 붙�
 ★열은 라벨로 맞춘다([[CLAUDE 1-1]]) — 두 시즌 발매1 의 열 배치가 다르다(26FW '요청'·'bizest재고', 27SS '실 입고일' 2번).
   같은 라벨이 여러 번이면 **나온 순서끼리** 짝짓는다(예정일 1번째=촬샘, 2번째=상품).
 ★원천에 없는 행은 지우지 않는다(보충 [[CLAUDE 1-5-1]]) — 콘텐츠가 탭 아래에 손으로 붙인 홈&프로덕트·제주 컬래버 등
-  46품번을 [2026년] 이 32개 참조 중. 기존 탭에서 원천에 없는 키의 행은 그대로 뒤에 붙인다.
+  46품번을 [발매 요청] 이 32개 참조 중. 기존 탭에서 원천에 없는 키의 행은 그대로 뒤에 붙인다.
 ★헤더(1~7행 / (2)는 1~5행)·합계행·라벨 없는 오른쪽 열은 건드리지 않는다. 라벨 있는 열 범위만 다시 쓴다.
 ★기본 드라이런. --apply 때만 쓰고, 쓰기 전 현재 값을 JSON 으로 백업한다([[CLAUDE 1-7]]).
 """
@@ -36,13 +36,13 @@ TARGETS = ((COPY_ID, "이관본"),)
 PLAN_TAB = (1485253575, "[자동] 발매1_품번별")      # (sheetId, 이름) — ID 로 찾는다. 12/16 이관본 개명(구 '작업용_26f/w ver.')
 SKU_TAB = (1995254022, "[자동] 기획시트_컬러별")   # 구 '작업용_26f/w ver.(2)'
 DETAIL_TAB = (507381627, "[자동] 발매1_컬러별")   # 이관본에만 있는 탭(구 '컬러 상세') — ID 로 찾는다(12/16 탭 개명). 원본엔 없어 건너뜀
-# 세부 라벨 6행(묶음 5행) · 7행부터 데이터. (12/11 까지 8행으로 잡아 7행 MMFCTAD50 낡은 줄이 남아 [2026년] 첫 매치가 됐다)
+# 세부 라벨 6행(묶음 5행) · 7행부터 데이터. (12/11 까지 8행으로 잡아 7행 MMFCTAD50 낡은 줄이 남아 [발매 요청] 첫 매치가 됐다)
 PLAN_HDR, PLAN_DATA = 6, 7
 SKU_HDR, SKU_DATA = 5, 6
 # 대상 라벨 → 원천에서 같은 뜻의 라벨(공백 제거 비교). 순서 짝짓기는 '대표 라벨' 기준으로 센다.
 SYN = {"상품명": ("상품명", "스타일명"), "입고예정일": "예정일", "예약여부": "예발여부", "실입고→발매": ("실입고→발매", "상품입고→발매"),
        "테마": ("테마", "히어로"), "히어로": ("히어로", "히어로핵심상품")}   # 26FW 발매1 은 테마 자리에 히어로(MAIN/SUB)
-VALUE_FIX = {"예약여부": {"예발": "예약"}}   # 기존 탭 표기(예약 109칸) 유지 — [2026년] 수식은 둘 다 받는다
+VALUE_FIX = {"예약여부": {"예발": "예약"}}   # 기존 탭 표기(예약 109칸) 유지 — [발매 요청] 수식은 둘 다 받는다
 STYLE_RE = re.compile(r"[A-Z0-9]{9}")
 MIN_ROWS = {"발매1": 1, "기획": 1}      # 새 시즌은 몇 줄부터 시작한다 — 반쯤 읽힘은 직전 줄 수의 절반 미만으로 잡는다(launch_sources)
 BACKUP_DIR = HERO / "backups"
@@ -181,7 +181,7 @@ DETAIL_COLS = (("시즌", None, 0), ("발매일", "발매일", 0), ("요일", "�
                ("촬샘 입고완료", "실입고일", 0), ("상품 입고예정일", "예정일", 1), ("상품 실입고일", "실입고일", 1),
                ("예약여부", "예발여부", 0), ("가안 담당", "가안담당", 0), ("발매 이슈", "발매이슈", 0),
                ("컬러추가", "컬러추가", 0), ("조회키", None, 0), ("촬샘 상태", None, 0))
-# 조회키 = 품번-컬러, 단 RAW 가 그 품번에 고른 시즌의 줄만 — [2026년] 이 K(품번&컬러)로 먼저 찾을 때 캐리오버(26FW·27SS 동시) 시즌이 섞이지 않게
+# 조회키 = 품번-컬러, 단 RAW 가 그 품번에 고른 시즌의 줄만 — [발매 요청] 이 K(품번&컬러)로 먼저 찾을 때 캐리오버(26FW·27SS 동시) 시즌이 섞이지 않게
 
 
 def shoot_state(plan: str, recv: str, done: str, today: _dt.date) -> str:
@@ -258,7 +258,7 @@ def sync_detail(sheets, sheet_id: str, rows: list[list[str]], apply: bool) -> di
 
 
 def collapse_style(rows: list[list[str]], hdr: list[str], today: _dt.date | None = None, seasons_out: dict | None = None) -> tuple[list[list[str]], dict]:
-    """품번 1줄로 접는다 — [2026년] 탭은 품번(I)으로 XLOOKUP 해 **첫 줄**만 집는다(보호 범위라 수식은 리테일 소관).
+    """품번 1줄로 접는다 — [발매 요청] 탭은 품번(I)으로 XLOOKUP 해 **첫 줄**만 집는다(보호 범위라 수식은 리테일 소관).
 
     2026-12-10 27SS 발매1 이 품번×컬러 줄로 바뀌었다(기획MD 관리, E 품번·F 컬러·G 품번-컬러). 그대로 쓰면 같은 품번이
     여러 줄 → 26FW 캐리오버 줄이나 첫 컬러 값을 집고, SKU 칸이 1 이라 순번이 '2/1'(12/11 19행).
@@ -530,11 +530,11 @@ def sync_target(sh, sid: str, name: str, grids: dict, apply: bool, season_change
         st = sync_detail(sh, sid, drow, apply)
         print(f"[raw] [{name}] 컬러 상세 못 찾은 열 {json.dumps(dinfo, ensure_ascii=False)} · {'기입' if apply else '드라이런'} "
               + json.dumps(st, ensure_ascii=False))
-        if sid == COPY_ID:               # 이관본 [2026년] 요청 줄 생성·빈칸 채우기·발매 완료(launch_copy_auto)
+        if sid == COPY_ID:               # 이관본 [발매 요청] 요청 줄 생성·빈칸 채우기·발매 완료(launch_copy_auto)
             from soo.hero_ops import launch_copy_auto
             now = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) + _dt.timedelta(hours=9)
             st = launch_copy_auto.run(sh, sid, drow, [c[0] for c in DETAIL_COLS], grids, gender_map(grids), apply, now)
-            print(f"[raw] [{name}] [2026년] 자동화 {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
+            print(f"[raw] [{name}] [발매 요청] 자동화 {'기입' if apply else '드라이런'} " + json.dumps(st, ensure_ascii=False))
     # 일시적이면 다음 시간에 풀린다 — 계속 멈춰 있는 것을 조용히 두지 않게 하루 한 번(11시)만 실패로 알린다
     if held and (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).hour == 11:
         raise RuntimeError("갱신이 멈춘 탭: " + " / ".join(held))

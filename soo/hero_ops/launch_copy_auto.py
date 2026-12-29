@@ -1,10 +1,10 @@
-"""발매 예정 리스트 **이관본**(콘텐츠팀 소유) [2026년] 자동화 — launch_raw_sync 가 이관본 RAW·컬러 상세를 쓴 직후 부른다.
+"""발매 예정 리스트 **이관본**(콘텐츠팀 소유) [발매 요청] 자동화 — launch_raw_sync 가 이관본 RAW·컬러 상세를 쓴 직후 부른다.
 
 배경(사용자 2026-12-11): 이관본은 콘텐츠가 소유하고, 리테일은 'O/X 확인'만 친다("어 이거 내일 발매되네 / 아냐 이건 안 돼").
-  ① 발매 요청 줄 자동 생성 — 작업의뢰 발매1(27SS 품번×컬러)에 있는데 [2026년] 에 없는 품번&컬러를 발매 D-28 안에 들어오면 추가.
+  ① 발매 요청 줄 자동 생성 — 작업의뢰 발매1(27SS 품번×컬러)에 있는데 [발매 요청] 에 없는 품번&컬러를 발매 D-28 안에 들어오면 추가.
      ★하루 한 번 — KST 11시 이후 첫 실행에서만(사용자 2026-12-23). 11시 실행이 빠지면 다음 매시 실행이 대신한다. 나머지(②③)는 매시.
      B 요청 일자 = 발매1 발매일 · I 품번 · K 품번&컬러 · H 제품 구분 · AG 작성시간 · '생성 경로' = 자동(발매1).
-     C 요청 시간(11:00/17:00)은 콘텐츠가 고른다(빈칸 → '필수 정보 점검'에 잡힌다).
+     C 요청 시간은 17:00 이 기본으로 들어가고 콘텐츠가 드롭다운(11:00/17:00)에서 바꾼다. 적힌 값은 건드리지 않는다.
   ② 빈칸 채우기 — H 제품 구분(성별·팀 구분에서) · M 고위험 소재(상품명·혼용률에서 다운/캐시미어로 **확인될 때만**, '해당없음'은 안 넣는다).
   ③ AC 발매 완료 — 입고-발매 대시보드 `_OPS_LAUNCH`(상품 DB 판매중 전환) 가 발매완료·지연발매면 체크. **켜기만 하고 끄지 않는다.**
   ④ 요청 일자 — 발매1 발매일이 **바뀌면** 그 품번&컬러 줄의 요청 일자도 새 날짜로 바꾼다(사용자 2026-12-29). 매시.
@@ -22,7 +22,8 @@ import re
 
 from soo.hero_ops import work_req
 
-TAB = "2026년"
+TAB_ID = 1004885207                # 발매 요청 탭 — 이름(2026년 → 2027년)은 해마다 바뀌므로 ID 로 찾는다(사용자 12/29)
+DEFAULT_TIME = "17:00"             # 요청 시간 기본값(사용자 12/29) — 11시 발매만 콘텐츠팀이 드롭다운에서 바꾼다
 HDR_ROW, DATA_ROW = 4, 5
 CREATE_DAYS = 28                  # 발매일이 내일 ~ +28일이면 요청 줄을 만든다(리스트 실측 범위 11/09~12/30 ≈ 3~4주 앞)
 CREATE_HOUR = 11                  # 요청 줄 생성 시각(KST) — 마지막 생성일은 시트 developerMetadata 에 남긴다
@@ -31,7 +32,7 @@ CREATE_MAX = 400                  # 한 번에 이보다 많으면 이상 — �
 APP_SHEET_ID = "1_tZDl-heZyWT4VQYIAT3ZHFeMoQlK2FSOpEMyZjqvm0"
 LAUNCH_TAB = "_OPS_LAUNCH"
 LAUNCHED = ("발매완료", "지연발매")
-REQ_TAB = "_OPS_LAUNCH_REQ"       # 품번&컬러 → 직전에 본 발매1 발매일 · [2026년] 에 줄이 있었는지
+REQ_TAB = "_OPS_LAUNCH_REQ"       # 품번&컬러 → 직전에 본 발매1 발매일 · [발매 요청] 에 줄이 있었는지
 REQ_HEADER = ["key", "plan", "listed"]
 MOVE_MAX = 150                    # 한 번에 이보다 많이 바뀌면 발매1 을 잘못 읽은 것으로 보고 멈춘다
 ORIGIN_LABEL, ORIGIN_AUTO = "생성 경로", "자동(발매1)"
@@ -50,8 +51,22 @@ def _col(n: int) -> str:
     return s
 
 
+def req_tab(sheets, sid: str) -> dict:
+    """발매 요청 탭의 properties(title·gridProperties)."""
+    meta = sheets.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties(sheetId,title,gridProperties)").execute()
+    p = next((x["properties"] for x in meta["sheets"] if x["properties"]["sheetId"] == TAB_ID), None)
+    if p is None:
+        raise RuntimeError(f"발매 요청 탭(ID {TAB_ID}) 없음 — 삭제됐나?")
+    return p
+
+
+def needs_time(date_iso: str, time: str, closed: bool, today_iso: str) -> bool:
+    """요청 시간 기본값을 넣을 줄 — 오늘 이후 발매, 완료·취소 아님, 적힌 시간도 첫 행에서 물려받는 시간도 없음."""
+    return bool(date_iso) and date_iso >= today_iso and not time and not closed
+
+
 def h_of(gender: str, team: str) -> str:
-    """[2026년] H 제품 구분 — 기존 수기 관행(실측 12/11: 맨즈↔남성 132·우먼즈↔여성 62·홈 21) 대로 성별 우선."""
+    """[발매 요청] H 제품 구분 — 기존 수기 관행(실측 12/11: 맨즈↔남성 132·우먼즈↔여성 62·홈 21) 대로 성별 우선."""
     if team == "홈":
         return "홈"
     return H_OF_GENDER.get(gender, "제품" if gender == "공용" else "")
@@ -199,15 +214,15 @@ def _save_state(sheets, state: dict[str, tuple[str, bool]]) -> None:
 def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids: dict, gender_map: dict,
         apply: bool, now: _dt.datetime) -> dict:
     today = now.date()
-    meta = sheets.spreadsheets().get(spreadsheetId=sid, fields="sheets.properties(title,gridProperties)").execute()
-    p = next(x["properties"] for x in meta["sheets"] if x["properties"]["title"] == TAB)
+    p = req_tab(sheets, sid)
+    TAB = p["title"].replace("'", "''")
     last = _col(p["gridProperties"]["columnCount"])
     hdr = sheets.spreadsheets().values().get(spreadsheetId=sid, range=f"'{TAB}'!A{HDR_ROW}:{last}{HDR_ROW}").execute()["values"][0]
     J = {_n(x): j for j, x in enumerate(hdr) if _n(x)}
     need = ["요청일자", "요청시간", "제품구분", "품번", "품번&컬러", "고위험소재", "발매완료", "작성시간", _n(ORIGIN_LABEL), "발매취소"]
     miss = [x for x in need if x not in J]
     if miss:
-        raise RuntimeError(f"[2026년] 라벨 못 찾음: {miss}")
+        raise RuntimeError(f"[발매 요청] 라벨 못 찾음: {miss}")
     cB, cC, cH, cI, cK, cM, cAC, cAG, cO, cX = (J[x] for x in need)
     grid = sheets.spreadsheets().values().get(spreadsheetId=sid, range=f"'{TAB}'!A{DATA_ROW}:{last}",
                                               valueRenderOption="FORMATTED_VALUE").execute().get("values", [])
@@ -242,7 +257,7 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
                       "closed": "TRUE" in (str(r[cAC]).strip().upper(), str(r[cX]).strip().upper())})
     moves = date_moves(lines, plan, prev, today.isoformat())
     if len(moves) > MOVE_MAX:
-        raise RuntimeError(f"[2026년] 요청 일자 변경 {len(moves)}줄 > {MOVE_MAX} — 발매1 을 잘못 읽은 것으로 보고 쓰지 않는다")
+        raise RuntimeError(f"[발매 요청] 요청 일자 변경 {len(moves)}줄 > {MOVE_MAX} — 발매1 을 잘못 읽은 것으로 보고 쓰지 않는다")
     moved = {i: b for i, _, _, b in moves}
     # 빈칸으로 날짜를 물려받던 줄은 첫 행이 바뀌면 같이 끌려가거나 시간을 잃는다 → 그 묶음만 일자·시간을 직접 적어 둔다
     for i in used:
@@ -289,13 +304,18 @@ def run(sheets, sid: str, detail: list[list[str]], detail_hdr: list[str], grids:
         due = False                             # 못 만들었으니 오늘 생성한 것으로 치지 않는다
     free = [i for i in range(last_used + 1, len(grid)) if not any(str(grid[i][j]).strip() for j in (cB, cC, cH, cI, cK))]
     if len(free) < len(cand):
-        raise RuntimeError(f"[2026년] 빈 줄 {len(free)} < 만들 줄 {len(cand)} — 그리드를 늘려야 한다")
+        raise RuntimeError(f"[발매 요청] 빈 줄 {len(free)} < 만들 줄 {len(cand)} — 그리드를 늘려야 한다")
     stamp = now.strftime("%Y-%m-%d %H:%M")
     for (k, (ld, sty, h)), i in zip(sorted(cand.items(), key=lambda x: (x[1][0], x[0])), free):
-        for j, v in ((cB, ld.isoformat()), (cI, sty), (cK, k), (cH, h), (cAG, stamp), (cO, ORIGIN_AUTO)):
+        for j, v in ((cB, ld.isoformat()), (cI, sty), (cK, k), (cC, DEFAULT_TIME), (cH, h), (cAG, stamp), (cO, ORIGIN_AUTO)):
             if v:
                 put(i, j, v)
     st["예(생성)"] = [f"{ld:%m/%d} {k}" for k, (ld, _, _) in sorted(cand.items(), key=lambda x: (x[1][0], x[0]))[:5]]
+    # 요청 시간 기본값(기존 줄)
+    for x in lines:
+        i = x["i"]
+        if needs_time(moved.get(i) or eff[i][0], eff[i][1], x["closed"], today.isoformat()):
+            put(i, cC, DEFAULT_TIME); st["C 요청 시간 17:00 채움"] += 1
     # ② 빈칸 채우기(기존 줄)
     for i in used:
         r = grid[i]
