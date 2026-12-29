@@ -232,13 +232,16 @@ def load_dbx_actuals(sheets, sheet_id=SALES_SHEET_ID, tab="입고일자별"):
     """DBX '입고일자별' 탭(R1 라벨·R2 헤더·R3~ 데이터) → {품번-컬러: [{date,qty}]}.
     BARCODE 파싱 sku_code가 시트 품번-컬러와 동일 키. dt=yyyyMMdd→ISO. 실패 시 None(=시트 실적 폴백)."""
     try:
-        res = sheets.spreadsheets().values().get(
-            spreadsheetId=sheet_id, range=f"'{tab}'!A2:G200000",
-            valueRenderOption="UNFORMATTED_VALUE").execute()
+        if sheet_id == SALES_SHEET_ID:           # Databricks 직접 추출본(2026-12-29~)
+            from soo.hero_ops import sales_direct
+            vals = sales_direct.values(tab)
+        else:
+            vals = sheets.spreadsheets().values().get(
+                spreadsheetId=sheet_id, range=f"'{tab}'!A2:G200000",
+                valueRenderOption="UNFORMATTED_VALUE").execute().get("values", [])
     except Exception as e:
         print(f"[입고일자별] 읽기 실패 → 시트 실적 폴백: {type(e).__name__}: {e}")
         return None
-    vals = res.get("values", [])
     if not vals:
         return None
     hdr = [str(c).strip() for c in vals[0]]

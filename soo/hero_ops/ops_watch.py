@@ -410,6 +410,17 @@ def check_sheet_freshness(sheets, now: dt.datetime, gate: bool) -> list[Finding]
                 code + "_STOCK", system,
                 f"잔여재고 스냅샷이 {st} — 전일({want}) 기준이 아니다.", "경고"))
 
+    # 앱 실적의 실제 원천 = Databricks 직접 추출 파일(2026-12-29~). 시트가 멀쩡해도 이쪽만 멈출 수 있다.
+    try:
+        from soo.hero_ops.sales_rollup import SALES_SHEET_ID, check_freshness
+        ok, bad = check_freshness(sheets, SALES_SHEET_ID, want)
+        if not ok:
+            out.append(Finding("DIRECT_SALES", "마스터앱",
+                               f"실적 직접추출 파일이 전일({want}) 기준이 아니다 — {' · '.join(bad[:6])}", "심각"))
+    except Exception as e:
+        out.append(Finding("DIRECT_SALES_READ", "마스터앱",
+                           f"실적 직접추출 폴더를 읽지 못했다 — {type(e).__name__}: {str(e)[:150]}", "경고"))
+
     # 입고확정 — `/inbound` 보드의 원천. ★FRESH_TABS(대기 대상) 밖이라 아무도 안 지키는 구간.
     inb = _col_max(sheets, SALES_SHEET, "입고일자별")
     if inb and inb != want:
