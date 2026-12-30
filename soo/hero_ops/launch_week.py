@@ -13,7 +13,7 @@
      댓글은 채널에도 보이게(reply_broadcast) 올리고 본문 표를 지금 값으로 고친다.
      빈 요청 시간이 채워진 것은 변경으로 안 본다(콘텐츠가 매주 하는 정상 입력).
 원천 = 이관본 [발매 요청] 탭(COPY_ID). 열은 4행 라벨로 찾는다.
-★TARGET = #pb제품발매-및-관리(12/29~). 원장 키에 받는 곳이 들어 있어 DM 시험 기록이 실발송을 막지 않는다.
+★TARGET = 지금은 수영님 DM(12/30~, 채널은 확인 뒤). 원장 키에 받는 곳이 들어 있어 DM 시험 기록이 실발송을 막지 않는다.
 
 사용법
   python -m soo.hero_ops.launch_week              # 드라이런(본문·표·변경 출력)
@@ -38,9 +38,10 @@ HERO = Path(__file__).resolve().parents[2]
 SHEET_ID = "1rRBEXqD26VXeNciGL0Hz-5c3Y9ImEyFn-GiF1Lg8veI"
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/edit?gid=1004885207#gid=1004885207"
 PREVIEW_TO = "U09BU1F85TR"
-TARGET = "C02C9F430EP"           # #pb제품발매-및-관리 한 곳만(사용자 승인 2026-12-29, 12/31 목요일부터). MDP 봇이 채널 멤버여야 한다
+CHANNEL = "C02C9F430EP"          # #pb제품발매-및-관리 — 확인받은 뒤 사용자가 켜라고 하면 TARGET = CHANNEL (봇 초대 완료 12/30)
+TARGET = PREVIEW_TO              # 사용자 2026-12-30 "일단 나한테만 계속 보내" — 원장 키에 받는 곳이 들어 있어 DM 기록이 채널 발송을 막지 않는다
 POST_WEEKDAY, POST_HOUR = 3, 9   # 목요일 09시 — #pb제품발매-및-관리 12월 수기 공유 7건 중 5건이 목 09시
-POST_LIVE = False                 # 사용자 2026-12-30 "아직 봇 나가지 말자" — 켜라는 말 있을 때만 True. 목~일에 켜면 다음 매시 실행에서 바로 나간다
+POST_LIVE = True                  # False = 어디에도 안 보냄
 LEDGER = "_OPS_LAUNCH_WEEK"
 LEDGER_HEADER = ["key", "week", "target", "channel_ts", "posted_at", "state", "updated_at"]
 GROUPS = ["맨즈", "우먼즈", "홈", "키즈"]        # 글 올리는 순서 — 목록에 없는 구분(스페셜 등)도 뒤에 따로 올린다(조용히 빠지지 않게)
