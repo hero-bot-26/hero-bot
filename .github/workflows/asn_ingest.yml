@@ -209,6 +209,29 @@ jobs:
           [2026년] 탭이 직전 값에 머문다.
           예외부터 볼 것: '반쯤 읽은 것으로 보고 쓰지 않는다'면 발매1·기획시트 행수 미달(원천 이상·읽기 실패), '헤더 못 찾음'이면 원천 라벨 개명, '탭 없음'이면 RAW 탭 개명·삭제."
 
+      # 기존 발매 예정 리스트(리테일 원본) 입력 → 이관본, 하루 한 번 08시 이후 첫 실행(사용자 2026-12-30, 전환 전까지 당분간).
+      # ★RAW 동기화 뒤 · 차주 리스트 슬랙 **앞** — 목요일 09시 글이 원본 최신 입력을 담게. 끄기 = launch_orig_sync.ENABLED
+      - name: 기존 발매 리스트 → 이관본 (하루 한 번)
+        id: origsync
+        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' }}
+        continue-on-error: true
+        env:
+          GOOGLE_SA_JSON:           ${{ secrets.GOOGLE_SA_JSON }}
+          GOOGLE_OAUTH_CREDENTIALS: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS }}
+          GOOGLE_OAUTH_TOKEN:       ${{ secrets.GOOGLE_OAUTH_TOKEN }}
+        run: python -m soo.hero_ops.launch_orig_sync --apply
+
+      - name: 기존 발매 리스트 → 이관본 실패 알림
+        if: ${{ !cancelled() && steps.origsync.outcome == 'failure' }}
+        continue-on-error: true
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        run: >-
+          python -m soo.hero_ops.notify
+          "⚠️ 기존 발매 예정 리스트 → 이관본 하루 한 번 반영(launch_orig_sync) 실패 ($(TZ=Asia/Seoul date '+%m/%d %H:%M') KST) —
+          이관본이 어제까지의 원본 입력에 머문다. 다음 매시 실행이 다시 시도한다.
+          예외부터 볼 것: '라벨 못 찾음'이면 두 시트 4행 머리글 개명, '절반 미만'이면 원본 읽기 이상, '탭 없음'이면 원본 탭 교체."
+
       # 차주 발매 예정 리스트 — 목 14시 이후 첫 실행에 슬랙 스레드, 이후 일정 변경은 그 스레드에 댓글(MDP 봇).
       # ★반드시 RAW 동기화 **뒤** — 그 스텝이 발매1 날짜 변경을 [2026년] 요청 일자에 먼저 반영한다.
       - name: 차주 발매 리스트 슬랙
